@@ -78,6 +78,42 @@ provider-specific aliases are not merged. List order is `(created_at DESC, id DE
 Pass `next_cursor` back as `cursor` with the same filters. New inserts do not enter
 an ongoing traversal; edits and deletions reflect current data.
 
+### Conditional edits (v2)
+
+`GET /api/v2/schedules/{id}` returns `Schedule-Revision` for that row's stored
+editable fields and deletion. It is an opaque edit token, not an ETag of the
+response: execution history, next run, links and `can_edit` may change independently.
+`PATCH` on the same v2 path requires exactly one `If-Schedule-Revision` from that
+GET. A mismatch returns 412 `schedule_revision_conflict` without applying changes
+when request validation and catalog checks succeed; other errors can take precedence.
+Fetch again and resolve the conflict before retrying. Authorization and current
+ownership are still checked. Existing v1 clients and their unconditional PATCH
+remain supported. During a mixed-version rollout, old servers return 404 on v2;
+treat this as unavailable, not permission to fall back to v1. No revision implies
+no conditional write. A 503 or lost PATCH response can occur after the update
+commits and has an unknown outcome; read again before deciding what to do. Do not
+assume that either response means the update failed or retry blindly.
+
+The v2 route returns 503 unless `ORPHEUS_SCHEDULE_REVISION_EPOCH` is set to a
+nonzero canonical UUID. Use the same externally managed value on every API replica;
+keep it outside database backups. This is an edit-concurrency feature, not an
+access-control boundary or protection from database administrators. It does not
+make external gateway registrations and Space writes one transaction: an external
+registration can change independently before or after a Space conditional update.
+
+Before enabling conditional clients, apply migrations, ensure every writer uses the
+revision trigger, and verify that the v2 route and header work through the actual
+load balancer. Old binaries must never serve the v2 path. Before any restore,
+rollback or migration down/up, stop and drain all API and worker instances and
+other writers, disable conditional traffic, rotate the epoch to a fresh UUID on
+all API replicas, restore the database and migrations, then start only compatible
+instances with the same new epoch. Rotate on database cloning too. Never reuse an
+old epoch or run replicas with different epochs against one database. Rotation
+invalidates all previously issued revisions; clients must fetch a new one. Keep v2
+unavailable until these steps are complete; if the trigger is disabled or bypassed,
+rotate the epoch before re-enabling it. These are operational requirements, not
+conditions automatically enforced by Space.
+
 Each schedule object includes `url`, an absolute Space Web card link built from
 `ORPHEUS_PUBLIC_URL`, or null when that setting is absent. Links use the configured
 public origin, not request headers or the CLI host. They are computed at response
@@ -201,6 +237,7 @@ configure administrators to retain browser management of shared schedules.
 | `PUBLIC_API_KEYS` | JSON array of Space Bearer keys |
 | `ORPHEUS_BROWSER_AUTH` | `api_only` (default), explicit local `anonymous`, or `saml` |
 | `ORPHEUS_PUBLIC_URL` | Exact HTTP(S) origin; web origin for schedule links and browser writes; HTTPS for SAML |
+| `ORPHEUS_SCHEDULE_REVISION_EPOCH` | Optional externally managed nonzero canonical UUID enabling v2 conditional edits; rotate after restore/rollback as described above |
 | `ORPHEUS_CONFIG_FILE` | Space access and execution TOML, default `orpheus-space.toml` |
 | `ORPHEUS_MIGRATIONS_DIR` | Goose files, default `migrations` |
 | `ORPHEUS_HOST`, `ORPHEUS_PORT` | API bind, defaults `0.0.0.0:8000` |

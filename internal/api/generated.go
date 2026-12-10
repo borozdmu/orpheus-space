@@ -556,6 +556,11 @@ type ListOccurrencesParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// UpdateScheduleRevisionParams defines parameters for UpdateScheduleRevision.
+type UpdateScheduleRevisionParams struct {
+	IfScheduleRevision string `json:"If-Schedule-Revision"`
+}
+
 // BrowserLoginParams defines parameters for BrowserLogin.
 type BrowserLoginParams struct {
 	Next *string `form:"next,omitempty" json:"next,omitempty"`
@@ -569,6 +574,9 @@ type PreviewScheduleJSONRequestBody = PreviewInput
 
 // UpdateScheduleJSONRequestBody defines body for UpdateSchedule for application/json ContentType.
 type UpdateScheduleJSONRequestBody = UpdateSchedule
+
+// UpdateScheduleRevisionJSONRequestBody defines body for UpdateScheduleRevision for application/json ContentType.
+type UpdateScheduleRevisionJSONRequestBody = UpdateSchedule
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
@@ -617,6 +625,12 @@ type ServerInterface interface {
 	// GetTemplates Get Orpheus templates and the creation default
 	// (GET /api/v1/templates)
 	GetTemplates(w http.ResponseWriter, r *http.Request)
+	// GetScheduleRevision Read a schedule and its edit revision
+	// (GET /api/v2/schedules/{id})
+	GetScheduleRevision(w http.ResponseWriter, r *http.Request, id ID)
+	// UpdateScheduleRevision Update schedule fields only if the revision matches
+	// (PATCH /api/v2/schedules/{id})
+	UpdateScheduleRevision(w http.ResponseWriter, r *http.Request, id ID, params UpdateScheduleRevisionParams)
 	// BrowserCallback Consume a signed SAML HTTP-POST response
 	// (POST /auth/callback)
 	BrowserCallback(w http.ResponseWriter, r *http.Request)
@@ -1079,6 +1093,86 @@ func (siw *ServerInterfaceWrapper) GetTemplates(w http.ResponseWriter, r *http.R
 	handler.ServeHTTP(w, r)
 }
 
+// GetScheduleRevision operation middleware
+func (siw *ServerInterfaceWrapper) GetScheduleRevision(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetScheduleRevision(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateScheduleRevision operation middleware
+func (siw *ServerInterfaceWrapper) UpdateScheduleRevision(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UpdateScheduleRevisionParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "If-Schedule-Revision" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Schedule-Revision")]; found {
+		var IfScheduleRevision string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Schedule-Revision", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Schedule-Revision", valueList[0], &IfScheduleRevision, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Schedule-Revision", Err: err})
+			return
+		}
+
+		params.IfScheduleRevision = IfScheduleRevision
+
+	} else {
+		err := fmt.Errorf("Header parameter If-Schedule-Revision is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "If-Schedule-Revision", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateScheduleRevision(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // BrowserCallback operation middleware
 func (siw *ServerInterfaceWrapper) BrowserCallback(w http.ResponseWriter, r *http.Request) {
 
@@ -1279,6 +1373,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/schedules/{id}", wrapper.DeleteSchedule)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/schedules/{id}", wrapper.GetSchedule)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/v1/schedules/{id}", wrapper.UpdateSchedule)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/schedules/{id}", wrapper.GetScheduleRevision)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/v2/schedules/{id}", wrapper.UpdateScheduleRevision)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/profiles", wrapper.GetProfiles)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/templates", wrapper.GetTemplates)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/services", wrapper.GetServices)
@@ -1878,6 +1974,108 @@ func (response GetTemplatesdefaultJSONResponse) VisitGetTemplatesResponse(w http
 	return err
 }
 
+type GetScheduleRevisionRequestObject struct {
+	ID ID `json:"id"`
+}
+
+type GetScheduleRevisionResponseObject interface {
+	VisitGetScheduleRevisionResponse(w http.ResponseWriter) error
+}
+
+type GetScheduleRevision200ResponseHeaders struct {
+	ScheduleRevision string
+}
+
+type GetScheduleRevision200JSONResponse struct {
+	Body    Schedule
+	Headers GetScheduleRevision200ResponseHeaders
+}
+
+func (response GetScheduleRevision200JSONResponse) VisitGetScheduleRevisionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Schedule-Revision", fmt.Sprint(response.Headers.ScheduleRevision))
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetScheduleRevisiondefaultJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetScheduleRevisiondefaultJSONResponse) VisitGetScheduleRevisionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateScheduleRevisionRequestObject struct {
+	ID     ID `json:"id"`
+	Params UpdateScheduleRevisionParams
+	Body   *UpdateScheduleRevisionJSONRequestBody
+}
+
+type UpdateScheduleRevisionResponseObject interface {
+	VisitUpdateScheduleRevisionResponse(w http.ResponseWriter) error
+}
+
+type UpdateScheduleRevision200JSONResponse Schedule
+
+func (response UpdateScheduleRevision200JSONResponse) VisitUpdateScheduleRevisionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateScheduleRevision412JSONResponse Problem
+
+func (response UpdateScheduleRevision412JSONResponse) VisitUpdateScheduleRevisionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateScheduleRevisiondefaultJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response UpdateScheduleRevisiondefaultJSONResponse) VisitUpdateScheduleRevisionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type BrowserCallbackRequestObject struct {
 }
 
@@ -2082,6 +2280,12 @@ type StrictServerInterface interface {
 	// GetTemplates Get Orpheus templates and the creation default
 	// (GET /api/v1/templates)
 	GetTemplates(ctx context.Context, request GetTemplatesRequestObject) (GetTemplatesResponseObject, error)
+	// GetScheduleRevision Read a schedule and its edit revision
+	// (GET /api/v2/schedules/{id})
+	GetScheduleRevision(ctx context.Context, request GetScheduleRevisionRequestObject) (GetScheduleRevisionResponseObject, error)
+	// UpdateScheduleRevision Update schedule fields only if the revision matches
+	// (PATCH /api/v2/schedules/{id})
+	UpdateScheduleRevision(ctx context.Context, request UpdateScheduleRevisionRequestObject) (UpdateScheduleRevisionResponseObject, error)
 	// BrowserCallback Consume a signed SAML HTTP-POST response
 	// (POST /auth/callback)
 	BrowserCallback(ctx context.Context, request BrowserCallbackRequestObject) (BrowserCallbackResponseObject, error)
@@ -2537,6 +2741,66 @@ func (sh *strictHandler) GetTemplates(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// GetScheduleRevision operation middleware
+func (sh *strictHandler) GetScheduleRevision(w http.ResponseWriter, r *http.Request, id ID) {
+	var request GetScheduleRevisionRequestObject
+
+	request.ID = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetScheduleRevision(ctx, request.(GetScheduleRevisionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetScheduleRevision")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetScheduleRevisionResponseObject); ok {
+		if err := validResponse.VisitGetScheduleRevisionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateScheduleRevision operation middleware
+func (sh *strictHandler) UpdateScheduleRevision(w http.ResponseWriter, r *http.Request, id ID, params UpdateScheduleRevisionParams) {
+	var request UpdateScheduleRevisionRequestObject
+
+	request.ID = id
+	request.Params = params
+
+	var body UpdateScheduleRevisionJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.UpdateScheduleRevision(ctx, request.(UpdateScheduleRevisionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateScheduleRevision")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateScheduleRevisionResponseObject); ok {
+		if err := validResponse.VisitUpdateScheduleRevisionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // BrowserCallback operation middleware
 func (sh *strictHandler) BrowserCallback(w http.ResponseWriter, r *http.Request) {
 	var request BrowserCallbackRequestObject
@@ -2640,79 +2904,87 @@ func (sh *strictHandler) SamlMetadata(w http.ResponseWriter, r *http.Request) {
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"evqJFmkPtw//NwA=",
+	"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",
+	"AA==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

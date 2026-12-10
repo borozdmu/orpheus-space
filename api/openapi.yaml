@@ -114,6 +114,62 @@ paths:
           description: Success
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v2/schedules/{id}":
+    parameters:
+    - "$ref": "#/components/parameters/ID"
+    get:
+      operationId: GetScheduleRevision
+      summary: Read a schedule and its edit revision
+      description: The opaque revision covers stored editable fields and deletion, not the complete representation. This endpoint is unavailable unless an external revision epoch is configured.
+      tags: [Schedules]
+      responses:
+        '200':
+          description: The revision corresponds to the stored editable fields in this response.
+          headers:
+            Schedule-Revision:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Schedule"
+        default:
+          "$ref": "#/components/responses/Problem"
+    patch:
+      operationId: UpdateScheduleRevision
+      summary: Update schedule fields only if the revision matches
+      description: Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+      tags: [Schedules]
+      parameters:
+      - name: If-Schedule-Revision
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateSchedule"
+      responses:
+        '200':
+          description: Update committed. Obtain a fresh revision with GET before another conditional update.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Schedule"
+        '412':
+          description: Revision does not match; the schedule was not changed.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Problem"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/profiles":
     get:
       operationId: GetProfiles
