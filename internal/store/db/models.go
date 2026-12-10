@@ -50,6 +50,7 @@ type Schedule struct {
 	Profile             string     `json:"profile"`
 	Template            string     `json:"template"`
 	Services            []string   `json:"services"`
+	EditRevision        int64      `json:"edit_revision"`
 }
 
 type ScheduleCreateKey struct {
