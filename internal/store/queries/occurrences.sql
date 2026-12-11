@@ -9,7 +9,7 @@ WHERE schedule_id = ANY($1::uuid[]) ORDER BY schedule_id,scheduled_at DESC,id DE
 SELECT * FROM schedule_occurrences WHERE schedule_id=$1 AND completed_at IS NULL;
 -- name: LatestCompletion :one
 SELECT COALESCE(finished_at,completed_at)::timestamptz AS boundary FROM schedule_occurrences
-WHERE schedule_id=$1 AND state IN ('accepted','failed') AND completed_at IS NOT NULL
+WHERE schedule_id=$1 AND state IN ('accepted','private_accepted','failed') AND completed_at IS NOT NULL
 ORDER BY COALESCE(finished_at,completed_at) DESC LIMIT 1;
 -- name: OccurrenceUpperBound :one
 SELECT COALESCE(max(sequence),0)::bigint FROM schedule_occurrences WHERE schedule_id=$1;
@@ -19,18 +19,21 @@ AND (NOT @has_position::boolean OR (scheduled_at,id) < (@position_time::timestam
 ORDER BY scheduled_at DESC,id DESC LIMIT @page_limit::int;
 -- name: DueSchedules :many
 SELECT id FROM schedules WHERE status='active' AND deleted_at IS NULL AND next_run_at <= $1
-AND NOT EXISTS (SELECT 1 FROM schedule_occurrences o WHERE o.schedule_id=schedules.id AND o.completed_at IS NULL AND (o.state != 'accepted' OR o.sync_error_code IS NOT NULL))
+AND NOT EXISTS (SELECT 1 FROM schedule_occurrences o WHERE o.schedule_id=schedules.id AND o.completed_at IS NULL AND (o.state NOT IN ('accepted','private_accepted') OR o.sync_error_code IS NOT NULL))
 ORDER BY next_run_at,id LIMIT 100;
 -- name: WorkOccurrences :many
-SELECT * FROM schedule_occurrences WHERE completed_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= $1 OR (state='accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1)))
-ORDER BY next_attempt_at NULLS FIRST,scheduled_at,id LIMIT 100;
+SELECT * FROM schedule_occurrences WHERE completed_at IS NULL AND (
+ (state IN ('private_dispatching','private_accepted') AND (private_retry_at IS NULL OR private_retry_at <= $1 OR (state='private_accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1)))) OR
+ (state NOT IN ('private_dispatching','private_accepted') AND (next_attempt_at IS NULL OR next_attempt_at <= $1 OR (state='accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1))))
+)
+ORDER BY CASE WHEN state IN ('private_dispatching','private_accepted') THEN private_retry_at ELSE next_attempt_at END NULLS FIRST,scheduled_at,id LIMIT 100;
 -- name: InsertOccurrence :one
 INSERT INTO schedule_occurrences(id,schedule_id,scheduled_at,state,created_at,updated_at,completed_at,request_key,error_code)
 VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8) RETURNING *;
 -- name: AdvanceSchedule :exec
 UPDATE schedules SET next_run_at=$2 WHERE id=$1;
 -- name: PrepareOccurrence :one
-UPDATE schedule_occurrences SET state='dispatching',request_path=$2,request_body=$3,request_key=$4,fingerprint=$5,reusable=$6,updated_at=$7,private_dispatch=$8
+UPDATE schedule_occurrences SET state='dispatching',request_path=$2,request_body=$3,request_key=$4,fingerprint=$5,reusable=$6,updated_at=$7
 WHERE id=$1 AND state='pending' RETURNING *;
 -- name: MarkAttempt :one
 UPDATE schedule_occurrences SET attempts=attempts+1,uncertain=true,updated_at=$2 WHERE id=$1 AND state='dispatching' RETURNING *;
@@ -53,6 +56,6 @@ UPDATE schedule_occurrences SET state='cancelled',error_code='schedule_inactive'
 
 -- name: LastSuccessfulOccurrence :one
 SELECT * FROM schedule_occurrences
-WHERE schedule_id=$1 AND scheduled_at < $2 AND state='accepted'
+WHERE schedule_id=$1 AND scheduled_at < $2 AND state IN ('accepted','private_accepted')
 AND run_status='completed' AND completed_at IS NOT NULL AND finished_at IS NOT NULL
 ORDER BY scheduled_at DESC,id DESC LIMIT 1;

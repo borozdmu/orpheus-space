@@ -32,14 +32,15 @@ type submitted struct {
 	body      []byte
 }
 type coreFixture struct {
-	mu         sync.Mutex
-	requests   []submitted
-	accepted   map[string]coreapi.Accepted
-	runs       map[uuid.UUID]coreapi.Run
-	lose       bool
-	postError  string
-	postStatus int
-	offline    bool
+	mu          sync.Mutex
+	requests    []submitted
+	accepted    map[string]coreapi.Accepted
+	runs        map[uuid.UUID]coreapi.Run
+	lose        bool
+	postError   string
+	postStatus  int
+	offline     bool
+	publicReads int
 }
 
 func (f *coreFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +82,7 @@ func (f *coreFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(accepted)
 		return
 	}
+	f.publicReads++
 	if f.offline {
 		w.WriteHeader(503)
 		return

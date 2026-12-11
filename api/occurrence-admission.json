@@ -105,6 +105,56 @@
           }
         }
       }
+    },
+    "/internal/v1/schedule-occurrences/status": {
+      "post": {
+        "operationId": "getScheduledOccurrenceStatus",
+        "parameters": [
+          {
+            "name": "X-Orpheus-Scheduled-Occurrence-Request-MAC",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Reconcile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current state for the matching accepted pair; no result payload",
+            "headers": {
+              "X-Orpheus-Scheduled-Occurrence-Response-MAC": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "No positive proof; not proof of failure or permission to dispatch again"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -370,6 +420,72 @@
           },
           "accepted_at": {
             "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+          }
+        }
+      },
+      "Status": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "request_id",
+          "challenge",
+          "intent_sha256",
+          "session_id",
+          "run_id",
+          "run_status",
+          "execution_started_at",
+          "finished_at"
+        ],
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "scheduled_occurrence_status.v1"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "challenge": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "intent_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "starting",
+              "running",
+              "cancelling",
+              "finalizing",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "execution_started_at": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+          },
+          "finished_at": {
+            "type": "string",
+            "nullable": true,
             "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
           }
         }

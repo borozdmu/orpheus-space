@@ -74,26 +74,34 @@ func (r *Registry) Send(ctx context.Context, in Intent, receipt SignedIntent, bo
 	if err != nil {
 		return Accepted{}, ErrUnavailable
 	}
+	signed, mac, err := exchange(ctx, t, path, raw)
+	if err != nil {
+		return Accepted{}, err
+	}
+	return verifyAccepted(t, in, outer, receipt, signed, mac)
+}
+
+func exchange(ctx context.Context, t tenant, path string, raw []byte) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://occurrence-core"+path, bytes.NewReader(raw))
 	if err != nil {
-		return Accepted{}, ErrUnavailable
+		return nil, "", ErrUnavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(requestHeader, sign(t.requestKey, requestDomain+path+"\n", raw))
 	res, err := t.client.Do(req)
 	if err != nil {
-		return Accepted{}, ErrUnavailable
+		return nil, "", ErrUnavailable
 	}
 	defer func() { _ = res.Body.Close() }()
 	headers := res.Header.Values(responseHeader)
 	if res.StatusCode != http.StatusOK || len(headers) != 1 {
-		return Accepted{}, ErrUnavailable
+		return nil, "", ErrUnavailable
 	}
 	signed, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
 	if err != nil || len(signed) > maxResponse {
-		return Accepted{}, ErrUnavailable
+		return nil, "", ErrUnavailable
 	}
-	return verifyAccepted(t, in, outer, receipt, signed, headers[0])
+	return signed, headers[0], nil
 }
 
 func DispatchAllowed(in Intent, now time.Time) bool {

@@ -136,3 +136,13 @@ build-cli: tools
 
 release-cli: tools
 	$(COMPOSE) --profile tools run --rm --no-deps -e VERSION=$(or $(VERSION),dev) tools sh tools/release-cli.sh
+
+# Build the original protected #7 source, not a reconstruction of its worker.
+.PHONY: test-old-worker
+test-old-worker: tools
+	git cat-file -e d11187fe6c9358d0142407eb47494bdbc4aea85f^{commit}
+	mkdir -p bin/compat-worker/source
+	git archive d11187fe6c9358d0142407eb47494bdbc4aea85f | tar -xf - -C bin/compat-worker/source
+	$(RUN) sh -ec 'cd /app/bin/compat-worker/source && CGO_ENABLED=0 go build -trimpath -o /app/bin/compat-worker/server ./cmd/server'
+	$(COMPOSE) --profile test up -d --wait test-db
+	$(RUN) env SPACE_PINNED_OLD_WORKER=/app/bin/compat-worker/server go test -race -tags integration,legacycompat -run '^TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence$$' ./internal/worker

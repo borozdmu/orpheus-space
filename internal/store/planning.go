@@ -43,7 +43,7 @@ func (s *Store) Plan(ctx context.Context, id uuid.UUID, now time.Time) error {
 	hasActive := err == nil
 	// Uncertain outcomes must be reconciled before deciding whether a period was
 	// missed. A cached active status is usable only after a successful sync.
-	if hasActive && (active.State != "accepted" || active.SyncErrorCode != nil) {
+	if hasActive && ((active.State != "accepted" && active.State != "private_accepted") || active.SyncErrorCode != nil) {
 		return nil
 	}
 	latest, err := schedule.Latest(row.Cron, row.Timezone, *row.NextRunAt, now)
@@ -148,6 +148,12 @@ func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, b
 	}
 	if err != nil {
 		if problem, ok := errors.AsType[*schedule.Error](err); ok {
+			if problem.Problem.Code == "occurrence_admission_unavailable" {
+				if err = q.DeferProtectedPreparation(ctx, db.DeferProtectedPreparationParams{ID: id, NextAttemptAt: new(now.Add(15 * time.Second)), UpdatedAt: now}); err != nil {
+					return occ, err
+				}
+				return occ, tx.Commit(ctx)
+			}
 			err = q.FinishDispatch(ctx, db.FinishDispatchParams{ID: id, State: "failed", ErrorCode: new(problem.Problem.Code), CompletedAt: new(now)})
 			if err != nil {
 				return occ, err
@@ -158,12 +164,14 @@ func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, b
 		return occ, err
 	}
 	if snapshot.Receipt != nil {
-		err = q.InsertDispatchReceipt(ctx, db.InsertDispatchReceiptParams{OccurrenceID: id, OwnerRevision: row.OwnerRevision, Intent: snapshot.Receipt.Raw, IntentMac: snapshot.Receipt.MAC})
+		err = q.InsertDispatchReceipt(ctx, db.InsertDispatchReceiptParams{OccurrenceID: id, OwnerRevision: row.OwnerRevision, RequestPath: snapshot.Path, RequestBody: snapshot.Body, Intent: snapshot.Receipt.Raw, IntentMac: snapshot.Receipt.MAC})
 		if err != nil {
 			return occ, err
 		}
+		occ, err = q.PrepareSignedOccurrence(ctx, db.PrepareSignedOccurrenceParams{ID: id, Fingerprint: &snapshot.Fingerprint, Reusable: snapshot.Reusable, UpdatedAt: now})
+	} else {
+		occ, err = q.PrepareOccurrence(ctx, db.PrepareOccurrenceParams{ID: id, RequestPath: &snapshot.Path, RequestBody: snapshot.Body, RequestKey: occ.RequestKey, Fingerprint: &snapshot.Fingerprint, Reusable: snapshot.Reusable, UpdatedAt: now})
 	}
-	occ, err = q.PrepareOccurrence(ctx, db.PrepareOccurrenceParams{ID: id, RequestPath: &snapshot.Path, RequestBody: snapshot.Body, RequestKey: occ.RequestKey, Fingerprint: &snapshot.Fingerprint, Reusable: snapshot.Reusable, UpdatedAt: now, PrivateDispatch: snapshot.Receipt != nil})
 	if err != nil {
 		return occ, err
 	}

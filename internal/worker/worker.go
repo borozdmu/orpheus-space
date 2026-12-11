@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-
 	"time"
 
 	"github.com/google/uuid"
@@ -94,10 +93,13 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 			return err
 		}
 	}
+	if occ.State == "private_accepted" {
+		return w.observePrivate(ctx, occ)
+	}
 	if occ.State == "accepted" {
 		return w.observe(ctx, occ)
 	}
-	if occ.State != "dispatching" {
+	if occ.State != "dispatching" && occ.State != "private_dispatching" {
 		return nil
 	}
 	q := db.New(w.Store.Pool)
@@ -105,7 +107,7 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 		delay := 15 * time.Second
 		return q.RetryOccurrence(ctx, db.RetryOccurrenceParams{ID: occ.ID, ErrorCode: &code, Uncertain: true, NextAttemptAt: new(w.now().Add(delay)), UpdatedAt: w.now()})
 	}
-	if !occ.PrivateDispatch {
+	if occ.State == "dispatching" {
 		// Inflight legacy dispatches cannot exist for a correctly enrolled schedule:
 		// enrollment itself locks the schedule and requires no active occurrence.
 		_, markerErr := q.ReadOccurrenceEnrollment(ctx, occ.ScheduleID)
@@ -117,8 +119,8 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 		}
 		return w.dispatchLegacy(ctx, occ)
 	}
-	if occ.RequestPath == nil {
-		return retry("occurrence_admission_unavailable")
+	retry = func(code string) error {
+		return q.RetrySignedDispatch(ctx, db.RetrySignedDispatchParams{ID: occ.ID, ErrorCode: &code, PrivateRetryAt: new(w.now().Add(15 * time.Second)), UpdatedAt: w.now()})
 	}
 	receipt, err := q.ReadDispatchReceipt(ctx, occ.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -128,11 +130,11 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 		return err
 	}
 	signed := occurrenceauth.SignedIntent{Raw: receipt.Intent, MAC: receipt.IntentMac}
-	in, err := w.Admission.VerifyStored(occ.ScheduleID, occ.ID, occ.RequestKey, receipt.OwnerRevision, *occ.RequestPath, occ.RequestBody, occ.ScheduledAt, signed)
+	in, err := w.Admission.VerifyStored(occ.ScheduleID, occ.ID, occ.RequestKey, receipt.OwnerRevision, receipt.RequestPath, receipt.RequestBody, occ.ScheduledAt, signed)
 	if err != nil {
 		return retry("occurrence_admission_unavailable")
 	}
-	dispatch := occ.Attempts == 0
+	dispatch := !occ.PrivateDispatchAttempted
 	if dispatch {
 		started, err := w.Store.BeginSignedDispatch(ctx, occ, receipt, in, w.now())
 		if err != nil || !started {
@@ -142,7 +144,7 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 	if err = w.check(ctx); err != nil {
 		return err
 	}
-	accepted, err := w.Admission.Send(ctx, in, signed, occ.RequestBody, dispatch)
+	accepted, err := w.Admission.Send(ctx, in, signed, receipt.RequestBody, dispatch)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -165,11 +167,7 @@ func (w *Worker) observe(ctx context.Context, occ db.ScheduleOccurrence) error {
 	}
 	var code *string
 	if run.Error != nil {
-		if occ.PrivateDispatch {
-			code = new("scheduled_run_failed")
-		} else {
-			code = &run.Error.Code
-		}
+		code = &run.Error.Code
 	}
 	var completed *time.Time
 	next := new(w.now().Add(5 * time.Second))
@@ -222,4 +220,45 @@ func (w *Worker) dispatchLegacy(ctx context.Context, occ db.ScheduleOccurrence) 
 	}
 	delay := time.Second * time.Duration(1<<min(occ.Attempts, 6))
 	return q.RetryOccurrence(ctx, db.RetryOccurrenceParams{ID: occ.ID, ErrorCode: &code, Uncertain: uncertain, NextAttemptAt: new(w.now().Add(delay)), UpdatedAt: w.now()})
+}
+
+func (w *Worker) observePrivate(ctx context.Context, occ db.ScheduleOccurrence) error {
+	q := db.New(w.Store.Pool)
+	retry := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return q.ObserveSignedFailure(ctx, db.ObserveSignedFailureParams{ID: occ.ID, PrivateRetryAt: new(w.now().Add(15 * time.Second)), UpdatedAt: w.now()})
+	}
+	receipt, err := q.ReadDispatchReceipt(ctx, occ.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return retry()
+	}
+	if err != nil {
+		return err
+	}
+	if receipt.AcceptedMac == nil || receipt.SessionID == nil || receipt.RunID == nil {
+		return retry()
+	}
+	signed := occurrenceauth.SignedIntent{Raw: receipt.Intent, MAC: receipt.IntentMac}
+	in, err := w.Admission.VerifyStored(occ.ScheduleID, occ.ID, occ.RequestKey, receipt.OwnerRevision, receipt.RequestPath, receipt.RequestBody, occ.ScheduledAt, signed)
+	if err != nil {
+		return retry()
+	}
+	run, err := w.Admission.Status(ctx, in, signed, occurrenceauth.Accepted{SessionID: *receipt.SessionID, RunID: *receipt.RunID, Raw: receipt.AcceptedResponse, MAC: *receipt.AcceptedMac})
+	if err != nil {
+		return retry()
+	}
+	now := w.now()
+	next := new(now.Add(5 * time.Second))
+	var completed *time.Time
+	var code *string
+	if core.Terminal(run.Status) {
+		completed = new(now)
+		next = nil
+	}
+	if run.Status == coreapi.RunStatusFailed {
+		code = new("scheduled_run_failed")
+	}
+	return q.ObserveSignedRun(ctx, db.ObserveSignedRunParams{ID: occ.ID, RunStatus: new(string(run.Status)), ObservedAt: new(now), ExecutionStartedAt: run.ExecutionStartedAt, FinishedAt: run.FinishedAt, RunErrorCode: code, CompletedAt: completed, PrivateRetryAt: next})
 }

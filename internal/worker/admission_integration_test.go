@@ -58,6 +58,7 @@ type admissionPeer struct {
 	lastMAC                         string
 	calls                           []string
 	forge, replay, wrongPair        bool
+	badStatus                       string
 	block                           chan struct{}
 }
 
@@ -122,6 +123,41 @@ func (p *admissionPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(404)
 			return
 		}
+	case "/internal/v1/schedule-occurrences/status":
+		if out.Body != "" || !exists {
+			w.WriteHeader(404)
+			return
+		}
+		p.fixture.mu.Lock()
+		run, ok := p.fixture.runs[record.pair.RunID]
+		bad := p.badStatus
+		p.fixture.mu.Unlock()
+		if !ok {
+			w.WriteHeader(404)
+			return
+		}
+		pair := record.pair
+		if bad == "pair" {
+			pair.RunID = uuid.New()
+		}
+		nullable := func(v *time.Time) any {
+			if v == nil {
+				return nil
+			}
+			return v.UTC().Format("2006-01-02T15:04:05.000000Z")
+		}
+		doc := map[string]any{"schema": "scheduled_occurrence_status.v1", "request_id": out.RequestID, "challenge": out.Challenge, "intent_sha256": record.digest, "session_id": pair.SessionID.String(), "run_id": pair.RunID.String(), "run_status": string(run.Status), "execution_started_at": nullable(run.ExecutionStartedAt), "finished_at": nullable(run.FinishedAt)}
+		if bad == "result" {
+			doc["final_message"] = "not allowed"
+		}
+		response, _ := json.Marshal(doc)
+		key := p.aKey
+		if bad == "mac" {
+			key = strings.Repeat("d", 64)
+		}
+		w.Header().Set(aHeader, fixtureMAC(key, aDomain, response))
+		_, _ = w.Write(response)
+		return
 	case "/internal/v1/schedule-occurrences/dispatch":
 		body, e := base64.RawURLEncoding.Strict().DecodeString(out.Body)
 		if e != nil || in.RequestSHA256 != fmt.Sprintf("%x", sha256.Sum256(body)) {
@@ -313,10 +349,10 @@ func TestSignedOccurrencesTwoTenantsAndForgedReplay(t *testing.T) {
 		t.Fatal("receipt was not stored or contained PII")
 	}
 	local, err := q.GetOccurrence(t.Context(), db.GetOccurrenceParams{ScheduleID: first.ID, ID: a.ID})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || local.SessionID != nil || local.RunID != nil {
+		t.Fatal("legacy occurrence columns contained a protected pair")
 	}
-	proof := occurrenceauth.Accepted{SessionID: *local.SessionID, RunID: *local.RunID, Raw: row.AcceptedResponse, MAC: *row.AcceptedMac}
+	proof := occurrenceauth.Accepted{SessionID: *row.SessionID, RunID: *row.RunID, Raw: row.AcceptedResponse, MAC: *row.AcceptedMac}
 	if err = w.Store.AcceptSigned(t.Context(), local, row, proof, *now); err != nil {
 		t.Fatalf("same pair replay: %v", err)
 	}
@@ -410,7 +446,7 @@ func TestEnrollmentNeverDowngradesAndLegacyContinues(t *testing.T) {
 		t.Fatal("old dispatch statement bypassed DB fence")
 	}
 	tick(t, w, f)
-	if len(f.requests) != 2 || history(t, w, task.ID)[0].State != "failed" {
+	if len(f.requests) != 2 || history(t, w, task.ID)[0].State != "pending" {
 		t.Fatal("legacy progress or protected fail-closed regression")
 	}
 }
@@ -505,9 +541,54 @@ func TestProtectedOwnerABAAndEpochDriftStayFenced(t *testing.T) {
 			}
 			*now = now.Add(time.Minute)
 			tick(t, w, f)
-			if len(f.requests) != 0 || history(t, w, task.ID)[0].State != "failed" {
+			if len(f.requests) != 0 || history(t, w, task.ID)[0].State != "pending" {
 				t.Fatal("scope drift allowed dispatch")
 			}
 		})
+	}
+}
+
+func TestProtectedProvisioningOutageRetriesSameSlot(t *testing.T) {
+	w, f, p, _, now, task := managedWorker(t)
+	registry, builder := w.Admission, w.BuildProtected
+	w.Admission = nil
+	w.BuildProtected = AuthenticatedBuilder(fixtureExecution(), nil)
+	*now = now.Add(time.Minute)
+	tick(t, w, f)
+	before := history(t, w, task.ID)
+	if len(before) != 1 || before[0].State != "pending" || before[0].ErrorCode == nil || *before[0].ErrorCode != "occurrence_admission_unavailable" || len(f.requests) != 0 {
+		t.Fatal("transient unavailability was not blocked")
+	}
+	bad := before[0].ID
+	w.Admission, w.BuildProtected = registry, builder
+	*now = now.Add(16 * time.Second)
+	tick(t, w, f)
+	after := history(t, w, task.ID)
+	if len(after) != 1 || after[0].State != "accepted" || after[0].ID != bad || len(p.records) != 1 || len(f.requests) != 1 {
+		t.Fatal("original slot did not run exactly once after recovery")
+	}
+}
+
+func TestProtectedStateNeverFallsBackToPublicCore(t *testing.T) {
+	w, f, p, _, now, task := managedWorker(t)
+	*now = now.Add(time.Minute)
+	tick(t, w, f)
+	occurrenceID := history(t, w, task.ID)[0].ID
+	for _, bad := range []string{"pair", "result", "mac"} {
+		p.badStatus = bad
+		*now = now.Add(20 * time.Second)
+		tick(t, w, f)
+		row := history(t, w, task.ID)[0]
+		if row.SyncErrorCode == nil || *row.SyncErrorCode != "occurrence_status_unavailable" || f.publicReads != 0 {
+			t.Fatalf("invalid status accepted or public fallback: %s", bad)
+		}
+	}
+	p.badStatus = ""
+	complete(f, now.Add(time.Second))
+	*now = now.Add(20 * time.Second)
+	tick(t, w, f)
+	row, err := w.Store.Occurrence(t.Context(), task.ID, occurrenceID)
+	if err != nil || row.FinishedAt == nil || row.SyncErrorCode != nil || f.publicReads != 0 {
+		t.Fatal("tenant-signed metadata did not recover")
 	}
 }

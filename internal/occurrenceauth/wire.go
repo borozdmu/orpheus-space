@@ -21,6 +21,7 @@ import (
 const (
 	dispatchPath   = "/internal/v1/schedule-occurrences/dispatch"
 	reconcilePath  = "/internal/v1/schedule-occurrences/reconcile"
+	statusPath     = "/internal/v1/schedule-occurrences/status"
 	requestHeader  = "X-Orpheus-Scheduled-Occurrence-Request-MAC"
 	responseHeader = "X-Orpheus-Scheduled-Occurrence-Response-MAC"
 	intentDomain   = "orpheus.scheduled-occurrence.intent.v1\n"
@@ -174,7 +175,7 @@ func decodeExact(raw []byte, out any, fields ...string) error {
 		}
 		delete(allowed, field)
 		var value json.RawMessage
-		if dec.Decode(&value) != nil || bytes.Equal(value, []byte("null")) {
+		if dec.Decode(&value) != nil || (bytes.Equal(value, []byte("null")) && field != "execution_started_at" && field != "finished_at") {
 			return errInvalid
 		}
 	}

@@ -19,8 +19,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Check modules, lint, dead code, tests, race, vulnerabilities, and build
         run: make check
+      - name: Check pinned older worker cannot dispatch protected work
+        run: make test-old-worker
       - name: Build and smoke-test production image
         run: make smoke
       - name: Stop test services

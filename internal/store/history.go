@@ -18,6 +18,15 @@ func occurrence(row db.ScheduleOccurrence) schedule.Occurrence {
 	if row.PrivateDispatch {
 		view.SessionID, view.RunID = nil, nil
 		view.PrivateDispatch = true
+		switch row.State {
+		case "private_dispatching":
+			view.State, view.NextAttemptAt = "dispatching", row.PrivateRetryAt
+		case "private_accepted":
+			view.State, view.NextAttemptAt = "accepted", row.PrivateRetryAt
+		}
+		if row.PrivateDispatchAttempted {
+			view.Attempts = 1
+		}
 	}
 	return view
 }

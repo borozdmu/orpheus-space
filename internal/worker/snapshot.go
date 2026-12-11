@@ -49,10 +49,14 @@ func Builder(cfg config.Config) store.BuildSnapshot { return buildSnapshot(cfg, 
 // never model metadata, mutable service names or the legacy hook authority.
 func AuthenticatedBuilder(cfg config.Config, registry *occurrenceauth.Registry) store.BuildSnapshot {
 	cfg.Execution.Bindings = nil
+	cfg.Execution.Agent.Instructions = nil
 	return func(row db.Schedule, occ db.ScheduleOccurrence, last *db.ScheduleOccurrence, now time.Time) (store.Snapshot, error) {
 		key, ok := registry.ContextKey(row.ID, row.OwnerEmail, row.OwnerRevision)
 		if !ok {
 			return store.Snapshot{}, schedule.Fail(503, "occurrence_admission_unavailable", "Scheduled occurrence admission is unavailable.")
+		}
+		if row.Model != nil {
+			return store.Snapshot{}, schedule.Fail(422, "protected_model_override", "Protected schedules use the provisioned Core profile model.")
 		}
 		owner := row.OwnerEmail
 		row.OwnerEmail = nil // do not send owner email in model text or metadata

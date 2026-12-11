@@ -14,7 +14,7 @@ import (
 var ErrDispatchConflict = errors.New("occurrence_dispatch_conflict")
 
 // BeginSignedDispatch is the last local cancellation fence. The first caller
-// flips attempts to 1 in the same transaction that checks owner/revision/status.
+// sets the private claimed bit in the same transaction that checks owner/revision/status.
 // Once committed, even a crash before sending is unknown: recovery only looks up.
 func (s *Store) BeginSignedDispatch(ctx context.Context, occ db.ScheduleOccurrence, receipt db.OccurrenceDispatchReceipt, in occurrenceauth.Intent, now time.Time) (bool, error) {
 	tx, err := s.Pool.Begin(ctx)
@@ -31,14 +31,14 @@ func (s *Store) BeginSignedDispatch(ctx context.Context, occ db.ScheduleOccurren
 	if err != nil {
 		return false, err
 	}
-	if current.State != "dispatching" || current.Attempts != 0 || !current.PrivateDispatch {
+	if current.State != "private_dispatching" || current.PrivateDispatchAttempted || !current.PrivateDispatch {
 		return false, nil
 	}
 	stored, err := q.GetDispatchReceipt(ctx, occ.ID)
 	if err != nil {
 		return false, err
 	}
-	if !sameIntent(stored, receipt) || current.RequestKey != occ.RequestKey || !bytes.Equal(current.RequestBody, occ.RequestBody) || current.RequestPath == nil || occ.RequestPath == nil || *current.RequestPath != *occ.RequestPath || !current.ScheduledAt.Equal(occ.ScheduledAt) {
+	if !sameIntent(stored, receipt) || current.RequestKey != occ.RequestKey || !current.ScheduledAt.Equal(occ.ScheduledAt) {
 		return false, ErrDispatchConflict
 	}
 	if row.Status != "active" || row.DeletedAt != nil || row.OwnerRevision != receipt.OwnerRevision || row.EditRevision != in.DispatchRevision || !occurrenceauth.DispatchAllowed(in, now) {
@@ -58,7 +58,7 @@ func (s *Store) BeginSignedDispatch(ctx context.Context, occ db.ScheduleOccurren
 }
 
 func sameIntent(a, b db.OccurrenceDispatchReceipt) bool {
-	return a.OccurrenceID == b.OccurrenceID && a.OwnerRevision == b.OwnerRevision && bytes.Equal(a.Intent, b.Intent) && a.IntentMac == b.IntentMac
+	return a.OccurrenceID == b.OccurrenceID && a.OwnerRevision == b.OwnerRevision && bytes.Equal(a.Intent, b.Intent) && a.IntentMac == b.IntentMac && a.RequestPath == b.RequestPath && bytes.Equal(a.RequestBody, b.RequestBody)
 }
 
 // AcceptSigned commits the exact proof and its run pair atomically. A fresh
@@ -83,23 +83,23 @@ func (s *Store) AcceptSigned(ctx context.Context, occ db.ScheduleOccurrence, rec
 	if err != nil {
 		return err
 	}
-	if !current.PrivateDispatch || !sameIntent(stored, receipt) || current.RequestKey != occ.RequestKey || current.RequestPath == nil || occ.RequestPath == nil || *current.RequestPath != *occ.RequestPath || !bytes.Equal(current.RequestBody, occ.RequestBody) || !current.ScheduledAt.Equal(occ.ScheduledAt) {
+	if !current.PrivateDispatch || !sameIntent(stored, receipt) || current.RequestKey != occ.RequestKey || !current.ScheduledAt.Equal(occ.ScheduledAt) {
 		return ErrDispatchConflict
 	}
 	if stored.AcceptedResponse != nil {
-		if current.State == "accepted" && current.SessionID != nil && current.RunID != nil && *current.SessionID == accepted.SessionID && *current.RunID == accepted.RunID {
+		if current.State == "private_accepted" && stored.SessionID != nil && stored.RunID != nil && *stored.SessionID == accepted.SessionID && *stored.RunID == accepted.RunID {
 			return nil
 		}
 		return ErrDispatchConflict
 	}
-	count, err := q.CommitDispatchReceipt(ctx, db.CommitDispatchReceiptParams{OccurrenceID: occ.ID, AcceptedResponse: accepted.Raw, AcceptedMac: &accepted.MAC})
+	count, err := q.CommitDispatchReceipt(ctx, db.CommitDispatchReceiptParams{OccurrenceID: occ.ID, AcceptedResponse: accepted.Raw, AcceptedMac: &accepted.MAC, SessionID: &accepted.SessionID, RunID: &accepted.RunID})
 	if err != nil {
 		return err
 	}
 	if count != 1 {
 		return ErrDispatchConflict
 	}
-	count, err = q.AcceptSignedOccurrence(ctx, db.AcceptSignedOccurrenceParams{ID: occ.ID, SessionID: &accepted.SessionID, RunID: &accepted.RunID, ObservedAt: &now})
+	count, err = q.AcceptSignedOccurrence(ctx, db.AcceptSignedOccurrenceParams{ID: occ.ID, ObservedAt: &now})
 	if err != nil {
 		return err
 	}
