@@ -4,6 +4,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 
@@ -82,8 +83,8 @@ func TestUpdateReceiptConcurrentReplayAndConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = s.UpdateRevision(t.Context(), admin, created.ID, []byte(`{"name":"Updated","prompt":"Spec"}`), testEpoch, rev, key)
-	problem, ok := err.(*schedule.Error)
-	if !ok || problem.Status != 409 || problem.Problem.Code != "already_applied_current_changed" {
+	var problem *schedule.Error
+	if !errors.As(err, &problem) || problem.Status != 409 || problem.Problem.Code != "already_applied_current_changed" {
 		t.Fatalf("unexpected replay: %v", err)
 	}
 	var containsPrompt bool
