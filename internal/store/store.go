@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -51,6 +52,56 @@ func missing(err error) error {
 func Revision(epoch string, id uuid.UUID, version int64) string {
 	sum := sha256.Sum256(fmt.Appendf(nil, "schedule-revision-v1:%s:%s:%d", epoch, id, version))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// receiptEpochBinding is metadata only; it never includes a patch or prompt.
+// A different or unset external epoch makes old receipts unavailable for lookup.
+func receiptEpochBinding(epoch string) string {
+	sum := sha256.Sum256([]byte("schedule-update-receipt-epoch-v1:" + epoch))
+	return hex.EncodeToString(sum[:])
+}
+
+// LookupEditReceipt reports only a positive committed update under this exact
+// schedule and key. Unknown is never evidence of failure or permission to retry.
+// It checks authorization and owner generation under a schedule row lock; these
+// are point-in-time checks and do not authenticate the gateway's human actor.
+func (s *Store) LookupEditReceipt(ctx context.Context, actor access.Principal, id, key uuid.UUID, epoch string) (*string, error) {
+	if key == uuid.Nil || epoch == "" {
+		return nil, nil
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	q := db.New(tx)
+	scope, err := q.LockScheduleReceiptScope(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if actor.RequireManage(scope.OwnerEmail) != nil || scope.DeletedAt != nil {
+		return nil, nil
+	}
+	receipt, err := q.LookupUpdateReceipt(ctx, db.LookupUpdateReceiptParams{
+		Key: key, ScheduleID: id, OwnerRevision: scope.OwnerRevision,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if subtle.ConstantTimeCompare([]byte(receipt.EpochBinding), []byte(receiptEpochBinding(epoch))) != 1 {
+		return nil, nil
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	revision := Revision(epoch, id, receipt.AppliedRevision)
+	return &revision, nil
 }
 
 func (s *Store) GetRevision(ctx context.Context, id uuid.UUID, epoch string) (schedule.Schedule, string, error) {
@@ -444,7 +495,7 @@ func (s *Store) update(ctx context.Context, actor access.Principal, id uuid.UUID
 	}
 	out := record(row)
 	if receipt != nil {
-		_, err = q.InsertUpdateReceipt(ctx, db.InsertUpdateReceiptParams{Key: receipt.key, Fingerprint: receipt.fingerprint, ScheduleID: row.ID, OwnerRevision: row.OwnerRevision, AppliedRevision: row.EditRevision})
+		_, err = q.InsertUpdateReceipt(ctx, db.InsertUpdateReceiptParams{Key: receipt.key, Fingerprint: receipt.fingerprint, ScheduleID: row.ID, OwnerRevision: row.OwnerRevision, AppliedRevision: row.EditRevision, EpochBinding: receiptEpochBinding(epoch)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return schedule.Schedule{}, schedule.Fail(409, "idempotency_conflict", "Key was used with a different request.")
 		}

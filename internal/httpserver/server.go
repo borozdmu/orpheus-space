@@ -134,6 +134,29 @@ func (s *Server) UpdateScheduleRevision(ctx context.Context, r api.UpdateSchedul
 	return response[api.UpdateScheduleRevision200JSONResponse](s.scheduleView(ctx, out))
 }
 
+func (s *Server) GetScheduleEditReceipt(ctx context.Context, r api.GetScheduleEditReceiptRequestObject) (api.GetScheduleEditReceiptResponseObject, error) {
+	if r.Params.IdempotencyKey == uuid.Nil {
+		return nil, schedule.InvalidAt("header", "Idempotency-Key")
+	}
+	var revision *string
+	if s.Config.RevisionEpoch != "" {
+		var err error
+		revision, err = s.Store.LookupEditReceipt(ctx, principal(ctx), r.ID, r.Params.IdempotencyKey, s.Config.RevisionEpoch)
+		if err != nil {
+			return nil, err
+		}
+	}
+	result := struct {
+		Status          string  `json:"status"`
+		AppliedRevision *string `json:"applied_revision,omitempty"`
+	}{Status: "unknown"}
+	if revision != nil {
+		result.Status = "applied"
+		result.AppliedRevision = revision
+	}
+	return response[api.GetScheduleEditReceipt200JSONResponse](result)
+}
+
 func (s *Server) ListSchedules(ctx context.Context, r api.ListSchedulesRequestObject) (api.ListSchedulesResponseObject, error) {
 	out, err := s.Store.List(ctx, store.Filter{Owners: value(r.Params.OwnerEmail, []string{}), Unowned: value(r.Params.Unowned, false), Status: string(value(r.Params.Status, ""))}, value(r.Params.Limit, 50), value(r.Params.Cursor, ""))
 	if err != nil {
