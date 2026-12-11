@@ -87,6 +87,41 @@ func TestLookupEditReceiptScopeEpochAndOwnerGeneration(t *testing.T) {
 	assertUnknown(admin, task.ID, key, testEpoch)
 }
 
+// Generic Space administrators may transfer an owner in the conditional PATCH
+// itself. The receipt belongs to the resulting owner generation, not to the
+// actor who sent that PATCH. Gateway policy may prohibit such a transfer.
+func TestLookupReceiptForConditionalOwnerTransfer(t *testing.T) {
+	s, in := fixture(t)
+	alice, bob := "alice@example.com", "bob@example.com"
+	in.OwnerEmail = &alice
+	admin := access.Principal{ManageAll: true}
+	task, err := s.Create(t.Context(), admin, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, before, err := s.GetRevision(t.Context(), task.ID, testEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := uuid.New()
+	if _, err = s.UpdateRevision(t.Context(), admin, task.ID, []byte(`{"owner_email":"bob@example.com","prompt":"Private transferred task"}`), testEpoch, before, key); err != nil {
+		t.Fatal(err)
+	}
+	_, applied, err := s.GetRevision(t.Context(), task.ID, testEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.LookupEditReceipt(t.Context(), access.Principal{Email: &alice}, task.ID, key, testEpoch); err != nil || got != nil {
+		t.Fatalf("old owner must get unknown: %v, %v", got, err)
+	}
+	for _, current := range []access.Principal{{Email: &bob}, admin} {
+		got, err := s.LookupEditReceipt(t.Context(), current, task.ID, key, testEpoch)
+		if err != nil || got == nil || *got != applied {
+			t.Fatalf("current manager must get only the applied revision: %v, %v", got, err)
+		}
+	}
+}
+
 func TestLookupEditReceiptLegacyAndCreateNamespaceAreUnknown(t *testing.T) {
 	s, in := fixture(t)
 	admin := access.Principal{ManageAll: true}

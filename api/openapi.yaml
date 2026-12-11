@@ -199,8 +199,13 @@ paths:
         gateway authorization. A positive response proves only
         that some conditional edit committed under this key for this schedule; the
         trusted gateway must separately bind the key to its durable intent and
-        reauthorize the current actor, workspace and delivery route. Bearer credentials
-        do not establish those identities. Create and update key namespaces are separate.
+        reauthorize the current actor, workspace and delivery route. If an administrator
+        transfers ownership in the conditional edit itself, its receipt belongs to the
+        resulting owner generation; the new owner who knows the key may receive applied,
+        while the old owner receives unknown. This does not identify the editing actor or
+        prove ownership was not transferred; the gateway must prohibit transfers for
+        ordinary edits independently. Bearer credentials do not establish actor, tenant
+        or route identity. Create and update key namespaces are separate.
       tags: [Schedules]
       parameters:
       - name: Idempotency-Key
