@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: e28351db90429a8b27bdecdb7da48fab92d3af3e
+          ref: e1ce806058e3eeb5a60c90f3b738120862299e65
           path: core
           persist-credentials: false
       - name: Require disposable hosted runner
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: e28351db90429a8b27bdecdb7da48fab92d3af3e
+          ref: e1ce806058e3eeb5a60c90f3b738120862299e65
           path: core
           persist-credentials: false
       - uses: actions/setup-go@v6
