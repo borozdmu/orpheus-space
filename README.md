@@ -107,7 +107,9 @@ owner generation and external epoch still match. Every other case, including a
 missing or uncommitted receipt, a legacy receipt without an epoch binding, an
 owner change or ABA, a wrong schedule/key, and a changed epoch, returns `unknown`.
 A timeout or storage error is also an unknown outcome. **Unknown never proves
-failure and must not trigger a PATCH retry without the original request.**
+failure and does not by itself authorize a PATCH retry.** Only the separately
+reviewed original idempotency protocol can decide whether to retry with the
+same request, key and epoch and independent current authorization.
 
 The positive receipt proves only that an edit committed under this key for this
 schedule and epoch; it does not prove which patch was intended or authorize a

@@ -75,7 +75,16 @@ func (s *Store) LookupEditReceipt(ctx context.Context, actor access.Principal, i
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	q := db.New(tx)
-	scope, err := q.LockScheduleReceiptScope(ctx, id)
+	email := ""
+	if actor.Email != nil {
+		email = *actor.Email
+	}
+	// Filter by the principal before acquiring a row lock: a foreign user must
+	// not wait on or hold a lock on another owner's schedule. The same check is
+	// repeated after locking so a concurrent owner change still fails closed.
+	scope, err := q.LockScheduleReceiptScope(ctx, db.LockScheduleReceiptScopeParams{
+		ID: id, ManageAll: actor.ManageAll, ActorEmail: email,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

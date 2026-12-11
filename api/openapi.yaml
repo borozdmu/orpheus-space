@@ -193,8 +193,10 @@ paths:
         Returns only a positive receipt for the supplied update key, schedule, current
         owner generation and configured revision epoch. Unknown includes an absent,
         uncommitted, deleted, inaccessible, legacy or previous-epoch receipt. Unknown,
-        a timeout, or any error never proves that an edit failed and never authorizes
-        retrying a PATCH without its original request. A positive response proves only
+        a timeout, or any error never proves that an edit failed and does not by itself
+        authorize retrying PATCH. Only the separately reviewed original idempotency
+        protocol can decide a retry using the same request, key and epoch with current
+        gateway authorization. A positive response proves only
         that some conditional edit committed under this key for this schedule; the
         trusted gateway must separately bind the key to its durable intent and
         reauthorize the current actor, workspace and delivery route. Bearer credentials

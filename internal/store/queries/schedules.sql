@@ -9,7 +9,10 @@ SELECT * FROM schedules WHERE id=$1;
 SELECT * FROM schedules WHERE id=$1 FOR UPDATE;
 
 -- name: LockScheduleReceiptScope :one
-SELECT owner_email, owner_revision, deleted_at FROM schedules WHERE id=$1 FOR SHARE;
+SELECT owner_email, owner_revision, deleted_at FROM schedules
+WHERE id=@id::uuid AND deleted_at IS NULL
+  AND (@manage_all::boolean OR (@actor_email::text <> '' AND owner_email = @actor_email::text))
+FOR SHARE;
 
 -- name: UpdateSchedule :one
 UPDATE schedules SET name=$2,prompt=$3,cron=$4,timezone=$5,status=$6,model=$7,session_mode=$8,owner_email=$9,services=$10,updated_at=$11,next_run_at=$12,cron_started_at=$13,profile=$14,template=$15
