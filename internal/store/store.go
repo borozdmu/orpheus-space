@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -43,6 +44,25 @@ func missing(err error) error {
 	}
 	return err
 }
+
+// Revision is opaque to clients and is scoped to an external epoch and row identity.
+func Revision(epoch string, id uuid.UUID, version int64) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "schedule-revision-v1:%s:%s:%d", epoch, id, version))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func (s *Store) GetRevision(ctx context.Context, id uuid.UUID, epoch string) (schedule.Schedule, string, error) {
+	row, err := db.New(s.Pool).GetSchedule(ctx, id)
+	if err != nil {
+		return schedule.Schedule{}, "", missing(err)
+	}
+	out := record(row)
+	if err = summary(ctx, db.New(s.Pool), &out); err != nil {
+		return schedule.Schedule{}, "", err
+	}
+	return out, Revision(epoch, id, row.EditRevision), nil
+}
+
 func (s *Store) Get(ctx context.Context, id uuid.UUID) (schedule.Schedule, error) {
 	row, err := db.New(s.Pool).GetSchedule(ctx, id)
 	if err != nil {
@@ -135,6 +155,17 @@ func (s *Store) Create(ctx context.Context, actor access.Principal, in schedule.
 	return result, nil
 }
 func (s *Store) Update(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte) (schedule.Schedule, error) {
+	return s.updateWithRevision(ctx, actor, id, patch, "", "")
+}
+
+func (s *Store) UpdateRevision(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, epoch, revision string) (schedule.Schedule, error) {
+	if epoch == "" || revision == "" {
+		return schedule.Schedule{}, schedule.InvalidAt("header", "If-Schedule-Revision")
+	}
+	return s.updateWithRevision(ctx, actor, id, patch, epoch, revision)
+}
+
+func (s *Store) updateWithRevision(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, epoch, revision string) (schedule.Schedule, error) {
 	for {
 		row, err := db.New(s.Pool).GetSchedule(ctx, id)
 		if err != nil {
@@ -145,6 +176,9 @@ func (s *Store) Update(ctx context.Context, actor access.Principal, id uuid.UUID
 		}
 		if row.DeletedAt != nil {
 			return schedule.Schedule{}, schedule.Fail(409, "schedule_deleted", "Deleted schedules cannot be edited.")
+		}
+		if revision != "" && Revision(epoch, id, row.EditRevision) != revision {
+			return s.revisionConflict(ctx, actor, id, epoch, revision)
 		}
 		in, err := schedule.Patch(record(row).Input, patch)
 		if err != nil {
@@ -177,7 +211,7 @@ func (s *Store) Update(ctx context.Context, actor access.Principal, id uuid.UUID
 		if err = s.validateSelection(ctx, profile, template, services); err != nil {
 			return schedule.Schedule{}, err
 		}
-		out, err := s.update(ctx, actor, id, patch, row)
+		out, err := s.update(ctx, actor, id, patch, row, epoch, revision)
 		if errors.Is(err, errSelectionChanged) {
 			continue
 		}
@@ -185,9 +219,31 @@ func (s *Store) Update(ctx context.Context, actor access.Principal, id uuid.UUID
 	}
 }
 
+func (s *Store) revisionConflict(ctx context.Context, actor access.Principal, id uuid.UUID, epoch, revision string) (schedule.Schedule, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return schedule.Schedule{}, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	row, err := db.New(tx).LockSchedule(ctx, id)
+	if err != nil {
+		return schedule.Schedule{}, missing(err)
+	}
+	if err = actor.RequireManage(row.OwnerEmail); err != nil {
+		return schedule.Schedule{}, err
+	}
+	if row.DeletedAt != nil {
+		return schedule.Schedule{}, schedule.Fail(409, "schedule_deleted", "Deleted schedules cannot be edited.")
+	}
+	if Revision(epoch, id, row.EditRevision) != revision {
+		return schedule.Schedule{}, schedule.Fail(412, "schedule_revision_conflict", "Schedule revision has changed.")
+	}
+	return schedule.Schedule{}, errors.New("schedule revision unexpectedly changed backwards")
+}
+
 var errSelectionChanged = errors.New("schedule selection changed during validation")
 
-func (s *Store) update(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, checked db.Schedule) (schedule.Schedule, error) {
+func (s *Store) update(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, checked db.Schedule, epoch, revision string) (schedule.Schedule, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return schedule.Schedule{}, err
@@ -203,6 +259,9 @@ func (s *Store) update(ctx context.Context, actor access.Principal, id uuid.UUID
 	}
 	if row.DeletedAt != nil {
 		return schedule.Schedule{}, schedule.Fail(409, "schedule_deleted", "Deleted schedules cannot be edited.")
+	}
+	if revision != "" && Revision(epoch, id, row.EditRevision) != revision {
+		return schedule.Schedule{}, schedule.Fail(412, "schedule_revision_conflict", "Schedule revision has changed.")
 	}
 	if row.Profile != checked.Profile || row.Template != checked.Template || row.Status != checked.Status || !slices.Equal(row.Services, checked.Services) {
 		return schedule.Schedule{}, errSelectionChanged

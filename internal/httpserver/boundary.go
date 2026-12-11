@@ -157,6 +157,10 @@ func Handler(s *Server) (http.Handler, error) {
 			writeError(w, r, err)
 			return
 		}
+		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/schedules/") && len(r.Header.Values("If-Schedule-Revision")) != 1 {
+			writeError(w, r, schedule.InvalidAt("header", "If-Schedule-Revision"))
+			return
+		}
 		if len(r.Header.Values("Idempotency-Key")) > 1 {
 			writeError(w, r, schedule.InvalidAt("header", "Idempotency-Key"))
 			return

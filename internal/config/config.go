@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus-space/internal/schedule"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -42,6 +43,7 @@ type Config struct {
 	Auth            BrowserAuth
 	PublicAPIKeys   []string
 	MaxRequestBytes int64
+	RevisionEpoch   string
 	WorkerPoll      time.Duration
 	Execution       Execution
 	Access          Access
@@ -66,6 +68,15 @@ func LoadWorker() (Config, error) { return load(false) }
 func load(browser bool) (Config, error) {
 	c := Config{CoreURL: os.Getenv("ORPHEUS_BASE_URL"), CoreAPIKey: os.Getenv("ORPHEUS_API_KEY"), MigrationsDir: env("ORPHEUS_MIGRATIONS_DIR", "migrations"), DatabaseURL: os.Getenv("DATABASE_URL"), MaxRequestBytes: 1048576}
 	c.Auth = BrowserAuth{Mode: env("ORPHEUS_BROWSER_AUTH", "api_only"), PublicURL: os.Getenv("ORPHEUS_PUBLIC_URL")}
+	if browser {
+		c.RevisionEpoch = os.Getenv("ORPHEUS_SCHEDULE_REVISION_EPOCH")
+		if c.RevisionEpoch != "" {
+			epoch, err := uuid.Parse(c.RevisionEpoch)
+			if err != nil || epoch == uuid.Nil || epoch.String() != c.RevisionEpoch {
+				return c, errors.New("ORPHEUS_SCHEDULE_REVISION_EPOCH must be a nonzero canonical UUID")
+			}
+		}
+	}
 	poll, err := time.ParseDuration(env("WORKER_POLL_SECONDS", "1") + "s")
 	if err != nil || poll <= 0 {
 		return c, errors.New("invalid WORKER_POLL_SECONDS")

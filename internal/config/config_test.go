@@ -14,11 +14,31 @@ func fixture(t *testing.T) string {
 	if err := os.WriteFile(path, []byte("[execution.agent]\nprofile='default'\n[execution.sandbox]\ntemplate='codex'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for k, v := range map[string]string{"WORKER_POLL_SECONDS": "1", "ORPHEUS_BASE_URL": "", "ORPHEUS_API_KEY": "", "DATABASE_URL": "postgres://user:pass@localhost/db", "ORPHEUS_CONFIG_FILE": path, "PUBLIC_API_KEYS": "[\"test-key\"]", "ORPHEUS_BROWSER_AUTH": "api_only", "ORPHEUS_PUBLIC_URL": "", "MAX_REQUEST_BYTES": "1048576", "ORPHEUS_PORT": "8000", "ORPHEUS_SYSTEM_PORT": "9100"} {
+	for k, v := range map[string]string{"WORKER_POLL_SECONDS": "1", "ORPHEUS_BASE_URL": "", "ORPHEUS_API_KEY": "", "DATABASE_URL": "postgres://user:pass@localhost/db", "ORPHEUS_CONFIG_FILE": path, "PUBLIC_API_KEYS": "[\"test-key\"]", "ORPHEUS_BROWSER_AUTH": "api_only", "ORPHEUS_PUBLIC_URL": "", "ORPHEUS_SCHEDULE_REVISION_EPOCH": "", "MAX_REQUEST_BYTES": "1048576", "ORPHEUS_PORT": "8000", "ORPHEUS_SYSTEM_PORT": "9100"} {
 		t.Setenv(k, v)
 	}
 	return path
 }
+func TestRevisionEpoch(t *testing.T) {
+	fixture(t)
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{
+		{"", true},
+		{"2d012e19-8f78-4ad0-8271-935b383a80de", true},
+		{"00000000-0000-0000-0000-000000000000", false},
+		{"2D012E19-8F78-4AD0-8271-935B383A80DE", false},
+		{"invalid", false},
+	} {
+		t.Setenv("ORPHEUS_SCHEDULE_REVISION_EPOCH", tc.value)
+		cfg, err := Load()
+		if (err == nil) != tc.valid || err == nil && cfg.RevisionEpoch != tc.value {
+			t.Fatalf("epoch %q: %#v %v", tc.value, cfg, err)
+		}
+	}
+}
+
 func TestConfigModesAndEnvironment(t *testing.T) {
 	fixture(t)
 	cfg, err := Load()
