@@ -54,7 +54,7 @@ func TestServicesMigrationPreservesSchedulesAndFrozenRequests(t *testing.T) {
 		return raw
 	}
 	const tasks = `SELECT jsonb_agg(to_jsonb(s)-'env_from'-'services'-'reusable_session_id'-'reusable_fingerprint'-'edit_revision'-'owner_revision' ORDER BY id) FROM schedules s`
-	const occurrences = `SELECT jsonb_agg(to_jsonb(o) ORDER BY id) FROM schedule_occurrences o`
+	const occurrences = `SELECT jsonb_agg((to_jsonb(o)-ARRAY['private_dispatch','private_dispatch_attempted','private_retry_at']) ORDER BY id) FROM schedule_occurrences o`
 	const keys = `SELECT jsonb_agg(jsonb_build_object('key',key,'fingerprint',fingerprint,'response',response-'env_from'-'services') ORDER BY key) FROM schedule_create_keys`
 	beforeTasks, beforeOccurrences, beforeKeys := snapshot(tasks), snapshot(occurrences), snapshot(keys)
 	verify := func(column, removed string) {
@@ -90,10 +90,20 @@ func TestServicesMigrationPreservesSchedulesAndFrozenRequests(t *testing.T) {
 		if err = pool.QueryRow(t.Context(), `SELECT count(*) FROM schedules WHERE edit_revision = 0 AND owner_revision = 0`).Scan(&revisions); err != nil || revisions != 3 {
 			t.Fatalf("expected three initial edit and owner revisions of zero, got %d: %v", revisions, err)
 		}
+		var privateDefaults, privateRows int
+		err = pool.QueryRow(t.Context(), `SELECT count(*) FILTER (WHERE NOT private_dispatch AND NOT private_dispatch_attempted AND private_retry_at IS NULL), count(*) FROM schedule_occurrences`).Scan(&privateDefaults, &privateRows)
+		if err != nil || privateDefaults != 3 || privateRows != 3 {
+			t.Fatalf("legacy occurrences must retain three safe defaults: %d / %d: %v", privateDefaults, privateRows, err)
+		}
+
 		if _, err = p.DownTo(t.Context(), 7); err != nil {
 			t.Fatal(err)
 		}
 		verify("env_from", "services")
+		var retained int
+		if err = pool.QueryRow(t.Context(), `SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='schedule_occurrences' AND column_name IN ('private_dispatch','private_dispatch_attempted','private_retry_at')`).Scan(&retained); err != nil || retained != 0 {
+			t.Fatalf("rollback retained %d private columns: %v", retained, err)
+		}
 	}
 	if _, err = p.Up(t.Context()); err != nil {
 		t.Fatal(err)

@@ -3,7 +3,7 @@ ALTER TABLE schedule_occurrences ADD COLUMN private_dispatch boolean NOT NULL DE
 ALTER TABLE schedule_occurrences ADD COLUMN private_dispatch_attempted boolean NOT NULL DEFAULT false;
 ALTER TABLE schedule_occurrences ADD COLUMN private_retry_at timestamptz;
 ALTER TABLE schedule_occurrences DROP CONSTRAINT schedule_occurrences_state_check;
-ALTER TABLE schedule_occurrences ADD CONSTRAINT schedule_occurrences_state_check CHECK (state IN ('pending','dispatching','private_dispatching','private_accepted','accepted','skipped','failed','cancelled'));
+ALTER TABLE schedule_occurrences ADD CONSTRAINT schedule_occurrences_state_check CHECK (state IN ('pending','private_pending','dispatching','private_dispatching','private_accepted','accepted','skipped','failed','cancelled'));
 CREATE TABLE schedule_occurrence_enrollments (
  schedule_id uuid PRIMARY KEY REFERENCES schedules(id),
  owner_revision bigint NOT NULL CHECK (owner_revision >= 0),
@@ -24,6 +24,23 @@ END;
 $$;
 -- +goose StatementEnd
 CREATE TRIGGER occurrence_enrollment_fence BEFORE INSERT OR UPDATE OR DELETE ON schedule_occurrence_enrollments FOR EACH ROW EXECUTE FUNCTION fence_occurrence_enrollment();
+-- An old planner can still own the advisory lock during recovery. Park its
+-- protected pending insert before it reaches the old work-selection query.
+-- +goose StatementBegin
+CREATE FUNCTION fence_occurrence_planning() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.state='private_pending' OR (NEW.state='pending' AND EXISTS (
+   SELECT 1 FROM schedule_occurrence_enrollments WHERE schedule_id=NEW.schedule_id
+ )) THEN
+   NEW.state := 'private_pending';
+   NEW.private_dispatch := true;
+   NEW.next_attempt_at := TIMESTAMPTZ '9999-12-31 00:00:00+00';
+ END IF;
+ RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+CREATE TRIGGER schedule_occurrence_planning_fence BEFORE INSERT ON schedule_occurrences FOR EACH ROW EXECUTE FUNCTION fence_occurrence_planning();
 -- +goose StatementBegin
 CREATE FUNCTION fence_occurrence_dispatch() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -33,8 +50,8 @@ BEGIN
  IF OLD.private_dispatch_attempted AND NOT NEW.private_dispatch_attempted THEN
    RAISE EXCEPTION 'a private dispatch attempt cannot be reset' USING ERRCODE = 'check_violation';
  END IF;
- IF NEW.private_dispatch AND (NEW.attempts <> 0 OR NEW.session_id IS NOT NULL OR NEW.run_id IS NOT NULL OR NEW.state IN ('dispatching','accepted') OR
-    (NEW.state IN ('private_dispatching','private_accepted') AND (NEW.request_path IS NOT NULL OR NEW.request_body IS NOT NULL OR
+ IF NEW.private_dispatch AND (NEW.attempts <> 0 OR NEW.session_id IS NOT NULL OR NEW.run_id IS NOT NULL OR NEW.state IN ('pending','dispatching','accepted') OR
+    (NEW.state IN ('private_pending','private_dispatching','private_accepted') AND (NEW.request_path IS NOT NULL OR NEW.request_body IS NOT NULL OR
       NEW.next_attempt_at IS DISTINCT FROM TIMESTAMPTZ '9999-12-31 00:00:00+00'))) THEN
    RAISE EXCEPTION 'private dispatch cannot enter the legacy claim path' USING ERRCODE = 'check_violation';
  END IF;
@@ -42,7 +59,7 @@ BEGIN
     (NEW.private_dispatch IS DISTINCT FROM EXISTS (SELECT 1 FROM schedule_occurrence_enrollments WHERE schedule_id=NEW.schedule_id)) THEN
    RAISE EXCEPTION 'schedule occurrence dispatch mode is fenced' USING ERRCODE = 'check_violation';
  END IF;
- IF NEW.state IN ('private_dispatching','private_accepted') AND NOT NEW.private_dispatch THEN
+ IF NEW.state IN ('private_pending','private_dispatching','private_accepted') AND NOT NEW.private_dispatch THEN
    RAISE EXCEPTION 'schedule occurrence requires private mode' USING ERRCODE = 'check_violation';
  END IF;
  IF NEW.private_dispatch AND OLD.state IS DISTINCT FROM NEW.state AND NEW.state IN ('private_dispatching','private_accepted') AND NOT EXISTS (
@@ -74,13 +91,15 @@ CREATE TABLE occurrence_dispatch_receipts (
 -- +goose Down
 -- +goose StatementBegin
 DO $$ BEGIN
- IF EXISTS (SELECT 1 FROM schedule_occurrence_enrollments) THEN
+ IF EXISTS (SELECT 1 FROM schedule_occurrence_enrollments) OR EXISTS (SELECT 1 FROM schedule_occurrences WHERE private_dispatch) THEN
    RAISE EXCEPTION 'cannot remove an activated occurrence dispatch fence' USING ERRCODE = 'check_violation';
  END IF;
 END $$;
 -- +goose StatementEnd
 DROP TABLE occurrence_dispatch_receipts;
 DROP TRIGGER schedule_occurrence_dispatch_fence ON schedule_occurrences;
+DROP TRIGGER schedule_occurrence_planning_fence ON schedule_occurrences;
+DROP FUNCTION fence_occurrence_planning();
 DROP FUNCTION fence_occurrence_dispatch();
 DROP TRIGGER occurrence_enrollment_fence ON schedule_occurrence_enrollments;
 DROP FUNCTION fence_occurrence_enrollment();

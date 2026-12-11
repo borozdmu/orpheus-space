@@ -9,7 +9,7 @@ UPDATE occurrence_dispatch_receipts SET accepted_response=$2,accepted_mac=$3,ses
 WHERE occurrence_id=$1 AND accepted_response IS NULL;
 -- name: PrepareSignedOccurrence :one
 UPDATE schedule_occurrences SET state='private_dispatching',private_dispatch=true,fingerprint=$2,reusable=$3,updated_at=$4,next_attempt_at=TIMESTAMPTZ '9999-12-31 00:00:00+00'
-WHERE id=$1 AND state='pending' RETURNING *;
+WHERE id=$1 AND state IN ('pending','private_pending') RETURNING *;
 -- name: StartSignedDispatch :one
 UPDATE schedule_occurrences SET private_dispatch_attempted=true,uncertain=true,updated_at=$2
 WHERE id=$1 AND state='private_dispatching' AND NOT private_dispatch_attempted RETURNING *;
@@ -20,7 +20,7 @@ WHERE id=$1 AND state='private_dispatching';
 UPDATE schedule_occurrences SET state='private_accepted',run_status='accepted',observed_at=$2,updated_at=$2,error_code=NULL,private_retry_at=$2,uncertain=false
 WHERE id=$1 AND state='private_dispatching' AND private_dispatch_attempted;
 -- name: DeferProtectedPreparation :exec
-UPDATE schedule_occurrences SET error_code='occurrence_admission_unavailable',next_attempt_at=$2,updated_at=$3 WHERE id=$1 AND state='pending';
+UPDATE schedule_occurrences SET state='private_pending',private_dispatch=true,error_code='occurrence_admission_unavailable',next_attempt_at=TIMESTAMPTZ '9999-12-31 00:00:00+00',private_retry_at=$2,updated_at=$3 WHERE id=$1 AND state IN ('pending','private_pending');
 -- name: ObserveSignedRun :exec
 UPDATE schedule_occurrences SET run_status=$2,observed_at=$3,updated_at=$3,execution_started_at=$4,finished_at=$5,run_error_code=$6,sync_error_code=NULL,completed_at=$7,private_retry_at=$8
 WHERE id=$1 AND state='private_accepted';

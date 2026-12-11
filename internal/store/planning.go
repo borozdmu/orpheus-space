@@ -22,7 +22,7 @@ type Snapshot struct {
 }
 type BuildSnapshot func(db.Schedule, db.ScheduleOccurrence, *db.ScheduleOccurrence, time.Time) (Snapshot, error)
 
-func (s *Store) Plan(ctx context.Context, id uuid.UUID, now time.Time) error {
+func (s *Store) Plan(ctx context.Context, id uuid.UUID, now time.Time, knownProtected ...bool) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -73,6 +73,9 @@ func (s *Store) Plan(ctx context.Context, id uuid.UUID, now time.Time) error {
 			reason = new("previous_run_active")
 		}
 	}
+	if state == "pending" && len(knownProtected) == 1 && knownProtected[0] {
+		state = "private_pending"
+	}
 	if _, err = q.InsertOccurrence(ctx, db.InsertOccurrenceParams{ID: uuid.New(), ScheduleID: id, ScheduledAt: latest, State: state, CreatedAt: now, CompletedAt: completed, RequestKey: uuid.New(), ErrorCode: reason}); err != nil {
 		return err
 	}
@@ -102,7 +105,7 @@ func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, b
 	if err != nil {
 		return occ, err
 	}
-	if occ.State != "pending" {
+	if occ.State != "pending" && occ.State != "private_pending" {
 		return occ, nil
 	}
 	if row.DeletedAt != nil || row.Status != "active" {
@@ -136,7 +139,7 @@ func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, b
 		if err == nil && (snapshot.Receipt == nil || snapshot.BindingKey != enrollment.BindingKey) {
 			err = unavailable
 		}
-	case len(admission) == 1 && admission[0].Known:
+	case occ.PrivateDispatch || len(admission) == 1 && admission[0].Known:
 		// A protected schedule absent from the DB enrollment may be a restore or
 		// interrupted provisioning, never evidence that legacy dispatch is allowed.
 		err = unavailable
@@ -149,7 +152,7 @@ func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, b
 	if err != nil {
 		if problem, ok := errors.AsType[*schedule.Error](err); ok {
 			if problem.Problem.Code == "occurrence_admission_unavailable" {
-				if err = q.DeferProtectedPreparation(ctx, db.DeferProtectedPreparationParams{ID: id, NextAttemptAt: new(now.Add(15 * time.Second)), UpdatedAt: now}); err != nil {
+				if err = q.DeferProtectedPreparation(ctx, db.DeferProtectedPreparationParams{ID: id, PrivateRetryAt: new(now.Add(15 * time.Second)), UpdatedAt: now}); err != nil {
 					return occ, err
 				}
 				return occ, tx.Commit(ctx)

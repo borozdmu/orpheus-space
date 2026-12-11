@@ -58,17 +58,17 @@ func (q *Queries) CommitDispatchReceipt(ctx context.Context, arg CommitDispatchR
 }
 
 const deferProtectedPreparation = `-- name: DeferProtectedPreparation :exec
-UPDATE schedule_occurrences SET error_code='occurrence_admission_unavailable',next_attempt_at=$2,updated_at=$3 WHERE id=$1 AND state='pending'
+UPDATE schedule_occurrences SET state='private_pending',private_dispatch=true,error_code='occurrence_admission_unavailable',next_attempt_at=TIMESTAMPTZ '9999-12-31 00:00:00+00',private_retry_at=$2,updated_at=$3 WHERE id=$1 AND state IN ('pending','private_pending')
 `
 
 type DeferProtectedPreparationParams struct {
-	ID            uuid.UUID  `json:"id"`
-	NextAttemptAt *time.Time `json:"next_attempt_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	ID             uuid.UUID  `json:"id"`
+	PrivateRetryAt *time.Time `json:"private_retry_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 func (q *Queries) DeferProtectedPreparation(ctx context.Context, arg DeferProtectedPreparationParams) error {
-	_, err := q.db.Exec(ctx, deferProtectedPreparation, arg.ID, arg.NextAttemptAt, arg.UpdatedAt)
+	_, err := q.db.Exec(ctx, deferProtectedPreparation, arg.ID, arg.PrivateRetryAt, arg.UpdatedAt)
 	return err
 }
 
@@ -167,7 +167,7 @@ func (q *Queries) ObserveSignedRun(ctx context.Context, arg ObserveSignedRunPara
 
 const prepareSignedOccurrence = `-- name: PrepareSignedOccurrence :one
 UPDATE schedule_occurrences SET state='private_dispatching',private_dispatch=true,fingerprint=$2,reusable=$3,updated_at=$4,next_attempt_at=TIMESTAMPTZ '9999-12-31 00:00:00+00'
-WHERE id=$1 AND state='pending' RETURNING id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch, private_dispatch_attempted, private_retry_at
+WHERE id=$1 AND state IN ('pending','private_pending') RETURNING id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch, private_dispatch_attempted, private_retry_at
 `
 
 type PrepareSignedOccurrenceParams struct {

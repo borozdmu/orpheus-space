@@ -64,7 +64,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 		if err = w.check(ctx); err != nil {
 			return err
 		}
-		if err = w.Store.Plan(ctx, id, w.now()); err != nil {
+		if err = w.Store.Plan(ctx, id, w.now(), w.Admission.Contains(id)); err != nil {
 			return err
 		}
 	}
@@ -87,7 +87,7 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 		return err
 	}
 	var err error
-	if occ.State == "pending" {
+	if occ.State == "pending" || occ.State == "private_pending" {
 		occ, err = w.Store.Prepare(ctx, occ.ScheduleID, occ.ID, w.now(), w.Build, store.PrepareAdmission{Known: w.Admission.Contains(occ.ScheduleID), Build: w.BuildProtected})
 		if err != nil {
 			return err

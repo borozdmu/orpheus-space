@@ -19,6 +19,8 @@ func occurrence(row db.ScheduleOccurrence) schedule.Occurrence {
 		view.SessionID, view.RunID = nil, nil
 		view.PrivateDispatch = true
 		switch row.State {
+		case "private_pending":
+			view.State, view.NextAttemptAt = "pending", row.PrivateRetryAt
 		case "private_dispatching":
 			view.State, view.NextAttemptAt = "dispatching", row.PrivateRetryAt
 		case "private_accepted":

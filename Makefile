@@ -143,6 +143,6 @@ test-old-worker: tools
 	git cat-file -e d11187fe6c9358d0142407eb47494bdbc4aea85f^{commit}
 	mkdir -p bin/compat-worker/source
 	git archive d11187fe6c9358d0142407eb47494bdbc4aea85f | tar -xf - -C bin/compat-worker/source
-	$(RUN) sh -ec 'cd /app/bin/compat-worker/source && CGO_ENABLED=0 go build -trimpath -o /app/bin/compat-worker/server ./cmd/server'
+	$(RUN) sh -ec 'cd /app/bin/compat-worker/source && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /app/bin/compat-worker/server ./cmd/server'
 	$(COMPOSE) --profile test up -d --wait test-db
 	$(RUN) env SPACE_PINNED_OLD_WORKER=/app/bin/compat-worker/server go test -race -tags integration,legacycompat -run '^TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence$$' ./internal/worker

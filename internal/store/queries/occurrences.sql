@@ -23,10 +23,10 @@ AND NOT EXISTS (SELECT 1 FROM schedule_occurrences o WHERE o.schedule_id=schedul
 ORDER BY next_run_at,id LIMIT 100;
 -- name: WorkOccurrences :many
 SELECT * FROM schedule_occurrences WHERE completed_at IS NULL AND (
- (state IN ('private_dispatching','private_accepted') AND (private_retry_at IS NULL OR private_retry_at <= $1 OR (state='private_accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1)))) OR
- (state NOT IN ('private_dispatching','private_accepted') AND (next_attempt_at IS NULL OR next_attempt_at <= $1 OR (state='accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1))))
+ (state IN ('private_pending','private_dispatching','private_accepted') AND (private_retry_at IS NULL OR private_retry_at <= $1 OR (state='private_accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1)))) OR
+ (state NOT IN ('private_pending','private_dispatching','private_accepted') AND (next_attempt_at IS NULL OR next_attempt_at <= $1 OR (state='accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1))))
 )
-ORDER BY CASE WHEN state IN ('private_dispatching','private_accepted') THEN private_retry_at ELSE next_attempt_at END NULLS FIRST,scheduled_at,id LIMIT 100;
+ORDER BY CASE WHEN state IN ('private_pending','private_dispatching','private_accepted') THEN private_retry_at ELSE next_attempt_at END NULLS FIRST,scheduled_at,id LIMIT 100;
 -- name: InsertOccurrence :one
 INSERT INTO schedule_occurrences(id,schedule_id,scheduled_at,state,created_at,updated_at,completed_at,request_key,error_code)
 VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8) RETURNING *;
@@ -52,7 +52,7 @@ UPDATE schedule_occurrences SET run_status=$2,observed_at=$3,updated_at=$3,execu
 -- name: ObserveFailure :exec
 UPDATE schedule_occurrences SET sync_error_code=$2,next_attempt_at=$3,updated_at=$4 WHERE id=$1;
 -- name: CancelPending :exec
-UPDATE schedule_occurrences SET state='cancelled',error_code='schedule_inactive',completed_at=$2,updated_at=$2,next_attempt_at=NULL WHERE schedule_id=$1 AND state='pending';
+UPDATE schedule_occurrences SET state='cancelled',error_code='schedule_inactive',completed_at=$2,updated_at=$2,next_attempt_at=NULL WHERE schedule_id=$1 AND state IN ('pending','private_pending');
 
 -- name: LastSuccessfulOccurrence :one
 SELECT * FROM schedule_occurrences

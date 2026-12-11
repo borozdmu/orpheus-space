@@ -88,7 +88,7 @@ func (q *Queries) AdvanceSchedule(ctx context.Context, arg AdvanceScheduleParams
 }
 
 const cancelPending = `-- name: CancelPending :exec
-UPDATE schedule_occurrences SET state='cancelled',error_code='schedule_inactive',completed_at=$2,updated_at=$2,next_attempt_at=NULL WHERE schedule_id=$1 AND state='pending'
+UPDATE schedule_occurrences SET state='cancelled',error_code='schedule_inactive',completed_at=$2,updated_at=$2,next_attempt_at=NULL WHERE schedule_id=$1 AND state IN ('pending','private_pending')
 `
 
 type CancelPendingParams struct {
@@ -694,10 +694,10 @@ func (q *Queries) SaveReusableSession(ctx context.Context, arg SaveReusableSessi
 
 const workOccurrences = `-- name: WorkOccurrences :many
 SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch, private_dispatch_attempted, private_retry_at FROM schedule_occurrences WHERE completed_at IS NULL AND (
- (state IN ('private_dispatching','private_accepted') AND (private_retry_at IS NULL OR private_retry_at <= $1 OR (state='private_accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1)))) OR
- (state NOT IN ('private_dispatching','private_accepted') AND (next_attempt_at IS NULL OR next_attempt_at <= $1 OR (state='accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1))))
+ (state IN ('private_pending','private_dispatching','private_accepted') AND (private_retry_at IS NULL OR private_retry_at <= $1 OR (state='private_accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1)))) OR
+ (state NOT IN ('private_pending','private_dispatching','private_accepted') AND (next_attempt_at IS NULL OR next_attempt_at <= $1 OR (state='accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1))))
 )
-ORDER BY CASE WHEN state IN ('private_dispatching','private_accepted') THEN private_retry_at ELSE next_attempt_at END NULLS FIRST,scheduled_at,id LIMIT 100
+ORDER BY CASE WHEN state IN ('private_pending','private_dispatching','private_accepted') THEN private_retry_at ELSE next_attempt_at END NULLS FIRST,scheduled_at,id LIMIT 100
 `
 
 func (q *Queries) WorkOccurrences(ctx context.Context, privateRetryAt *time.Time) ([]ScheduleOccurrence, error) {

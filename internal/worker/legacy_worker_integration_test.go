@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus-space/internal/access"
+	"github.com/orpheus-agents/orpheus-space/internal/schedule"
 	"github.com/orpheus-agents/orpheus-space/internal/store/db"
 	coreapi "github.com/orpheus-agents/orpheus/client"
 )
@@ -39,8 +40,41 @@ func TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence(t *testing.T) {
 		}
 		ids = append(ids, legacy.ID)
 	}
+	// One protected row already reached pending because the inventory was down;
+	// another is due but must be planned by the old binary itself.
+	protected := func(name string) schedule.Schedule {
+		t.Helper()
+		input := task.Input
+		input.Name = name
+		obj, err := w.Store.Create(t.Context(), access.Principal{ManageAll: true}, input, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, spec := addAdmissionPeer(t, new(coreFixture), obj, name, len(name))
+		registry := w.Admission
+		w.Admission = fixtureRegistry(t, spec)
+		enroll(t, w, obj)
+		w.Admission = registry
+		return obj
+	}
+	outage := protected("outage")
+	plannedByOld := protected("old-planner")
+
 	*now = time.Now().UTC().Truncate(time.Microsecond)
 	prepared := prepareManaged(t, w, task, *now)
+	outageTime := now.Add(-30 * time.Second)
+	if err := w.Store.Plan(t.Context(), outage.ID, outageTime); err != nil {
+		t.Fatal(err)
+	}
+	outageID := history(t, w, outage.ID)[0].ID
+	if _, err := w.Store.Prepare(t.Context(), outage.ID, outageID, outageTime, w.Build); err != nil {
+		t.Fatal(err)
+	}
+	outageDB, err := db.New(w.Store.Pool).GetOccurrence(t.Context(), db.GetOccurrenceParams{ScheduleID: outage.ID, ID: outageID})
+	if err != nil || outageDB.State != "private_pending" || outageDB.ErrorCode == nil || *outageDB.ErrorCode != "occurrence_admission_unavailable" || outageDB.PrivateRetryAt == nil || outageDB.PrivateRetryAt.After(*now) {
+		t.Fatal("expected an overdue private pending retry")
+	}
+
 	if prepared.State != "private_dispatching" || prepared.RequestPath != nil || prepared.RequestBody != nil || prepared.PrivateDispatchAttempted {
 		t.Fatal("private request is visible to an old worker")
 	}
@@ -93,7 +127,7 @@ func TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "orpheus-space.toml")
 	fixtureWriteFile(t, cfg, []byte("[execution.agent]\nprofile=\"default\"\n[execution.sandbox]\ntemplate=\"sandbox\"\n"))
 	old := exec.CommandContext(t.Context(), binary, "worker")
-	old.Env = append(os.Environ(), "DATABASE_URL="+u.String(), "ORPHEUS_BASE_URL="+public.URL, "ORPHEUS_API_KEY=fixture-key", "ORPHEUS_CONFIG_FILE="+cfg, "ORPHEUS_MIGRATIONS_DIR="+migrations, "ORPHEUS_SYSTEM_HOST=127.0.0.1", "ORPHEUS_SYSTEM_PORT="+strconv.Itoa(port), "WORKER_POLL_SECONDS=0.025")
+	old.Env = []string{"DATABASE_URL=" + u.String(), "ORPHEUS_BASE_URL=" + public.URL, "ORPHEUS_API_KEY=fixture-key", "ORPHEUS_CONFIG_FILE=" + cfg, "ORPHEUS_MIGRATIONS_DIR=" + migrations, "ORPHEUS_SYSTEM_HOST=127.0.0.1", "ORPHEUS_SYSTEM_PORT=" + strconv.Itoa(port), "WORKER_POLL_SECONDS=0.025"}
 	old.Stdout, old.Stderr = os.Stderr, os.Stderr
 	old.Cancel = func() error { return old.Process.Signal(os.Interrupt) }
 	old.WaitDelay = 3 * time.Second
@@ -119,16 +153,32 @@ func TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence(t *testing.T) {
 		mu.Lock()
 		legacyCalls := seen[ids[0]] == 1 && seen[ids[1]] == 1
 		mu.Unlock()
-		if legacyCalls {
+		oldPlanned, planErr := db.New(w.Store.Pool).ActiveOccurrence(t.Context(), plannedByOld.ID)
+		if legacyCalls && planErr == nil && oldPlanned.State == "private_pending" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	mu.Lock()
-	if seen[task.ID] != 0 || seen[uuid.Nil] != 0 || seen[ids[0]] != 1 || seen[ids[1]] != 1 {
+	if len(seen) != 2 || seen[ids[0]] != 1 || seen[ids[1]] != 1 {
 		t.Errorf("pinned worker legacy and private requests: %v", seen)
 	}
 	mu.Unlock()
+	pulse := http.Client{Timeout: time.Second}
+	response, err := pulse.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/ready")
+	if err != nil {
+		t.Fatalf("pinned worker is no longer serving: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatal("pinned worker lost leadership or readiness")
+	}
+	for _, protected := range []uuid.UUID{outage.ID, plannedByOld.ID} {
+		row, e := db.New(w.Store.Pool).ActiveOccurrence(t.Context(), protected)
+		if e != nil || row.State != "private_pending" || row.RequestPath != nil || row.RequestBody != nil || row.Attempts != 0 || row.PrivateDispatchAttempted {
+			t.Fatal("pinned worker did not park or ignored protected pending fence")
+		}
+	}
 	row, err := db.New(w.Store.Pool).GetOccurrence(t.Context(), db.GetOccurrenceParams{ScheduleID: task.ID, ID: prepared.ID})
 	if err != nil || row.State != "private_dispatching" || row.PrivateDispatchAttempted || row.Attempts != 0 {
 		t.Fatal("pinned worker touched private occurrence")
