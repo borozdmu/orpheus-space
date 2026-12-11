@@ -1,0 +1,74 @@
+name: Space PR #4 isolated SAML check
+
+on:
+  push:
+    branches: [ops/space-saml-ci-pr4-db063]
+
+permissions:
+  contents: read
+
+jobs:
+  saml:
+    if: github.repository == 'borozdmu/orpheus-space' && github.ref == 'refs/heads/ops/space-saml-ci-pr4-db063'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TESTED_SHA: db0634896e4bef6663fc8e706109b57814d77550
+      DOCKER_HOST: unix:///var/run/docker.sock
+      COMPOSE_DISABLE_ENV_FILE: '1'
+      COMPOSE_FILE: docker-compose.yml
+      COMPOSE_PROJECT_NAME: space-saml-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Require a GitHub-hosted runner
+        shell: bash
+        run: |
+          if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
+            echo 'This fixture must run on a GitHub-hosted runner.' >&2
+            exit 1
+          fi
+      - name: Check out the exact draft revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: borozdmu/orpheus-space
+          ref: db0634896e4bef6663fc8e706109b57814d77550
+          persist-credentials: false
+      - name: Verify the revision and run the local Keycloak fixture
+        shell: bash
+        run: |
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$TESTED_SHA"
+          printf 'Testing Space draft revision %s\n' "$actual"
+          docker compose version
+          make test-saml
+      - name: Require evidence that the round trip ran and passed
+        shell: bash
+        run: |
+          report=$(mktemp "$RUNNER_TEMP/space-saml.XXXXXXXX")
+          # Reuse Makefile exports, including the exact tools image built above.
+          if ! make --no-print-directory -f Makefile -f - test-saml-json > "$report" <<'MAKE'; then
+          .PHONY: test-saml-json
+          test-saml-json: ; @$(COMPOSE) --profile tools run --rm --no-deps -T \
+            -e TEST_KEYCLOAK_URL=http://test-keycloak:8080 tools go test -json -race \
+            -tags integration -count=1 -timeout=3m -run '^TestKeycloakRoundTrip$$' ./internal/httpserver
+          MAKE
+            jq -r 'select(.Action == "output" or .Action == "build-output") | .Output' "$report" >&2
+            exit 1
+          fi
+          jq -es --arg package github.com/orpheus-agents/orpheus-space/internal/httpserver \
+            --arg test TestKeycloakRoundTrip '
+              [.[] | select(.Package == $package)] as $events |
+              def count_action($action): map(select(.Action == $action)) | length;
+              def ran_and_passed: count_action("run") == 1 and count_action("pass") == 1;
+              all(.[]; .Action != "skip" and .Action != "fail" and .Action != "build-fail") and
+              ($events | map(select(.Test == null)) | count_action("pass") == 1) and
+              ($events | map(select(.Test == $test)) | ran_and_passed) and
+              ($events | map(select(.Test != null)) | group_by(.Test) | all(.[]; ran_and_passed))
+            ' "$report"
+          echo 'TestKeycloakRoundTrip ran and passed with no skips.'
+      - name: Tear down fixture containers and volumes
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && -f docker-compose.yml ]]; then
+            docker compose --profile test --profile saml-test --profile tools down --volumes --remove-orphans
+          fi
