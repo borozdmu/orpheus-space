@@ -53,7 +53,7 @@ jobs:
         working-directory: core
         run: |
           go build -o "$RUNNER_TEMP/orpheus-fixture" ./cmd/orpheus
-          bash scripts/test-schedule-fixture.sh "$RUNNER_TEMP/orpheus-fixture" "$GITHUB_ENV"
+          bash -x scripts/test-schedule-fixture.sh "$RUNNER_TEMP/orpheus-fixture" "$GITHUB_ENV"
       - name: Run mandatory protected-file and PostgreSQL tests
         working-directory: core
         env:
