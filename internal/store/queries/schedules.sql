@@ -36,3 +36,10 @@ SELECT fingerprint,response FROM schedule_create_keys WHERE key=$1;
 
 -- name: SaveCreateResponse :exec
 UPDATE schedule_create_keys SET response=$2 WHERE key=$1;
+
+-- name: GetUpdateReceipt :one
+SELECT fingerprint,schedule_id,owner_revision,applied_revision FROM schedule_update_receipts WHERE key=$1;
+
+-- name: InsertUpdateReceipt :one
+INSERT INTO schedule_update_receipts (key,fingerprint,schedule_id,owner_revision,applied_revision) VALUES ($1,$2,$3,$4,$5)
+ON CONFLICT DO NOTHING RETURNING key;

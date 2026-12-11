@@ -552,6 +552,9 @@ type ListOccurrencesParams struct {
 // UpdateScheduleRevisionParams defines parameters for UpdateScheduleRevision.
 type UpdateScheduleRevisionParams struct {
 	IfScheduleRevision string `json:"If-Schedule-Revision"`
+
+	// IdempotencyKey Nonzero UUID persisted by the trusted caller for identical retries. Keys are global and never expire.
+	IdempotencyKey openapi_types.UUID `json:"Idempotency-Key"`
 }
 
 // BrowserLoginParams defines parameters for BrowserLogin.
@@ -770,7 +773,7 @@ type ClientInterface interface {
 
 	// UpdateScheduleRevisionWithBody Update schedule fields only if the revision matches
 	//
-	// Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+	// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -779,7 +782,7 @@ type ClientInterface interface {
 
 	// UpdateScheduleRevision Update schedule fields only if the revision matches
 	//
-	// Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+	// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1128,7 +1131,7 @@ func (c *Client) GetScheduleRevision(ctx context.Context, id ID, reqEditors ...R
 
 // UpdateScheduleRevisionWithBody Update schedule fields only if the revision matches
 //
-// Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1147,7 +1150,7 @@ func (c *Client) UpdateScheduleRevisionWithBody(ctx context.Context, id ID, para
 
 // UpdateScheduleRevision Update schedule fields only if the revision matches
 //
-// Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1955,6 +1958,15 @@ func NewUpdateScheduleRevisionRequestWithBody(server string, id ID, params *Upda
 
 		req.Header.Set("If-Schedule-Revision", headerParam0)
 
+		var headerParam1 string
+
+		headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uuid"})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam1)
+
 	}
 
 	return req, nil
@@ -2290,7 +2302,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateScheduleRevisionWithBodyWithResponse Update schedule fields only if the revision matches
 	//
-	// Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+	// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2299,7 +2311,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateScheduleRevisionWithResponse Update schedule fields only if the revision matches
 	//
-	// Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+	// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -3114,6 +3126,8 @@ type UpdateScheduleRevisionHTTPResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *Schedule
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Problem
 	// JSON412 the response for an HTTP 412 `application/json` response
 	JSON412 *Problem
 	// JSONDefault the response for an HTTP default `application/json` response
@@ -3123,6 +3137,11 @@ type UpdateScheduleRevisionHTTPResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r UpdateScheduleRevisionHTTPResponse) GetJSON200() *Schedule {
 	return r.JSON200
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r UpdateScheduleRevisionHTTPResponse) GetJSON409() *Problem {
+	return r.JSON409
 }
 
 // GetJSON412 returns the response for an HTTP 412 `application/json` response
@@ -3607,7 +3626,7 @@ func (c *ClientWithResponses) GetScheduleRevisionWithResponse(ctx context.Contex
 
 // UpdateScheduleRevisionWithBodyWithResponse Update schedule fields only if the revision matches
 //
-// Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -3622,7 +3641,7 @@ func (c *ClientWithResponses) UpdateScheduleRevisionWithBodyWithResponse(ctx con
 
 // UpdateScheduleRevisionWithResponse Update schedule fields only if the revision matches
 //
-// Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4250,6 +4269,13 @@ func ParseUpdateScheduleRevisionHTTPResponse(rsp *http.Response) (*UpdateSchedul
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
 		var dest Problem

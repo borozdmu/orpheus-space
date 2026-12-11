@@ -53,7 +53,7 @@ func TestServicesMigrationPreservesSchedulesAndFrozenRequests(t *testing.T) {
 		}
 		return raw
 	}
-	const tasks = `SELECT jsonb_agg(to_jsonb(s)-'env_from'-'services'-'reusable_session_id'-'reusable_fingerprint'-'edit_revision' ORDER BY id) FROM schedules s`
+	const tasks = `SELECT jsonb_agg(to_jsonb(s)-'env_from'-'services'-'reusable_session_id'-'reusable_fingerprint'-'edit_revision'-'owner_revision' ORDER BY id) FROM schedules s`
 	const occurrences = `SELECT jsonb_agg(to_jsonb(o) ORDER BY id) FROM schedule_occurrences o`
 	const keys = `SELECT jsonb_agg(jsonb_build_object('key',key,'fingerprint',fingerprint,'response',response-'env_from'-'services') ORDER BY key) FROM schedule_create_keys`
 	beforeTasks, beforeOccurrences, beforeKeys := snapshot(tasks), snapshot(occurrences), snapshot(keys)
@@ -87,8 +87,8 @@ func TestServicesMigrationPreservesSchedulesAndFrozenRequests(t *testing.T) {
 		}
 		verify("services", "env_from")
 		var revisions int
-		if err = pool.QueryRow(t.Context(), `SELECT count(*) FROM schedules WHERE edit_revision = 0`).Scan(&revisions); err != nil || revisions != 3 {
-			t.Fatalf("expected three initial revisions of zero, got %d: %v", revisions, err)
+		if err = pool.QueryRow(t.Context(), `SELECT count(*) FROM schedules WHERE edit_revision = 0 AND owner_revision = 0`).Scan(&revisions); err != nil || revisions != 3 {
+			t.Fatalf("expected three initial edit and owner revisions of zero, got %d: %v", revisions, err)
 		}
 		if _, err = p.DownTo(t.Context(), 7); err != nil {
 			t.Fatal(err)

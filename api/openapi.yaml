@@ -139,7 +139,7 @@ paths:
     patch:
       operationId: UpdateScheduleRevision
       summary: Update schedule fields only if the revision matches
-      description: Requires one revision obtained from this endpoint. Authentication and current ownership are checked before the revision. A stale revision returns 412 without changes when request validation and catalog checks succeed; other errors can take precedence. A 503 or lost response can occur after commit and therefore does not prove that the update failed; read again before deciding what to do. Older servers can return 404 for this route; never fall back to an unconditional update. This endpoint is unavailable unless an external revision epoch is configured. Epoch rotation invalidates previously issued revisions.
+      description: Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
       tags: [Schedules]
       parameters:
       - name: If-Schedule-Revision
@@ -149,6 +149,13 @@ paths:
           type: string
           minLength: 1
           maxLength: 128
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: Nonzero UUID persisted by the trusted caller for identical retries. Keys are global and never expire.
+        schema:
+          type: string
+          format: uuid
       requestBody:
         required: true
         content:
@@ -162,6 +169,12 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Schedule"
+        '409':
+          description: The key conflicts, recovery is unavailable, or the operation was applied and the current schedule has changed; inspect the problem code.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Problem"
         '412':
           description: Revision does not match; the schedule was not changed.
           content:

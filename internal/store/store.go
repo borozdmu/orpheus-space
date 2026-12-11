@@ -2,6 +2,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -155,18 +157,97 @@ func (s *Store) Create(ctx context.Context, actor access.Principal, in schedule.
 	return result, nil
 }
 func (s *Store) Update(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte) (schedule.Schedule, error) {
-	return s.updateWithRevision(ctx, actor, id, patch, "", "")
+	return s.updateWithRevision(ctx, actor, id, patch, "", "", nil)
 }
 
-func (s *Store) UpdateRevision(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, epoch, revision string) (schedule.Schedule, error) {
+type updateReceipt struct {
+	key         uuid.UUID
+	fingerprint string
+}
+
+// canonicalUpdate rejects duplicate keys and hashes JSON independently of key order
+// and insignificant whitespace. It deliberately does not infer a human or tenant.
+func canonicalUpdate(id uuid.UUID, epoch, revision string, patch []byte) (string, error) {
+	dec := json.NewDecoder(bytes.NewReader(patch))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return "", schedule.Invalid("body")
+	}
+	fields := map[string]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return "", schedule.Invalid("body")
+		}
+		name, ok := t.(string)
+		if !ok {
+			return "", schedule.Invalid("body")
+		}
+		if _, exists := fields[name]; exists {
+			return "", schedule.Invalid("body")
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return "", schedule.Invalid("body")
+		}
+		fields[name] = value
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return "", schedule.Invalid("body")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "", schedule.Invalid("body")
+	}
+	parsed := make(map[string]any, len(fields))
+	for name, raw := range fields {
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", schedule.Invalid("body")
+		}
+		parsed[name] = value
+	}
+	canonical, err := json.Marshal(parsed)
+	if err != nil {
+		return "", schedule.Invalid("body")
+	}
+	if _, err := schedule.Patch(schedule.Input{}, canonical); err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(struct {
+		Domain   string          `json:"domain"`
+		ID       uuid.UUID       `json:"id"`
+		Epoch    string          `json:"epoch"`
+		Revision string          `json:"revision"`
+		Patch    json.RawMessage `json:"patch"`
+	}{"schedule-update-v2", id, epoch, revision, canonical})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Store) UpdateRevision(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, epoch, revision string, key uuid.UUID) (schedule.Schedule, error) {
 	if epoch == "" || revision == "" {
 		return schedule.Schedule{}, schedule.InvalidAt("header", "If-Schedule-Revision")
 	}
-	return s.updateWithRevision(ctx, actor, id, patch, epoch, revision)
+	if key == uuid.Nil {
+		return schedule.Schedule{}, schedule.InvalidAt("header", "Idempotency-Key")
+	}
+	fingerprint, err := canonicalUpdate(id, epoch, revision, patch)
+	if err != nil {
+		return schedule.Schedule{}, err
+	}
+	return s.updateWithRevision(ctx, actor, id, patch, epoch, revision, &updateReceipt{key: key, fingerprint: fingerprint})
 }
 
-func (s *Store) updateWithRevision(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, epoch, revision string) (schedule.Schedule, error) {
+func (s *Store) updateWithRevision(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, epoch, revision string, receipt *updateReceipt) (schedule.Schedule, error) {
 	for {
+		if receipt != nil {
+			if result, found, err := s.replayUpdate(ctx, actor, id, *receipt); err != nil || found {
+				return result, err
+			}
+		}
 		row, err := db.New(s.Pool).GetSchedule(ctx, id)
 		if err != nil {
 			return schedule.Schedule{}, missing(err)
@@ -178,7 +259,7 @@ func (s *Store) updateWithRevision(ctx context.Context, actor access.Principal, 
 			return schedule.Schedule{}, schedule.Fail(409, "schedule_deleted", "Deleted schedules cannot be edited.")
 		}
 		if revision != "" && Revision(epoch, id, row.EditRevision) != revision {
-			return s.revisionConflict(ctx, actor, id, epoch, revision)
+			return s.revisionConflict(ctx, actor, id, epoch, revision, receipt)
 		}
 		in, err := schedule.Patch(record(row).Input, patch)
 		if err != nil {
@@ -211,7 +292,7 @@ func (s *Store) updateWithRevision(ctx context.Context, actor access.Principal, 
 		if err = s.validateSelection(ctx, profile, template, services); err != nil {
 			return schedule.Schedule{}, err
 		}
-		out, err := s.update(ctx, actor, id, patch, row, epoch, revision)
+		out, err := s.update(ctx, actor, id, patch, row, epoch, revision, receipt)
 		if errors.Is(err, errSelectionChanged) {
 			continue
 		}
@@ -219,7 +300,7 @@ func (s *Store) updateWithRevision(ctx context.Context, actor access.Principal, 
 	}
 }
 
-func (s *Store) revisionConflict(ctx context.Context, actor access.Principal, id uuid.UUID, epoch, revision string) (schedule.Schedule, error) {
+func (s *Store) revisionConflict(ctx context.Context, actor access.Principal, id uuid.UUID, epoch, revision string, receipt *updateReceipt) (schedule.Schedule, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return schedule.Schedule{}, err
@@ -235,15 +316,66 @@ func (s *Store) revisionConflict(ctx context.Context, actor access.Principal, id
 	if row.DeletedAt != nil {
 		return schedule.Schedule{}, schedule.Fail(409, "schedule_deleted", "Deleted schedules cannot be edited.")
 	}
+	if receipt != nil {
+		if result, found, err := updateReplay(ctx, db.New(tx), row, *receipt); err != nil || found {
+			return result, err
+		}
+	}
 	if Revision(epoch, id, row.EditRevision) != revision {
 		return schedule.Schedule{}, schedule.Fail(412, "schedule_revision_conflict", "Schedule revision has changed.")
 	}
 	return schedule.Schedule{}, errors.New("schedule revision unexpectedly changed backwards")
 }
 
+// updateReplay is called only while the current schedule is locked and after
+// current authorization/deletion checks. It never trusts a caller-supplied owner.
+func updateReplay(ctx context.Context, q *db.Queries, current db.Schedule, receipt updateReceipt) (schedule.Schedule, bool, error) {
+	previous, err := q.GetUpdateReceipt(ctx, receipt.key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return schedule.Schedule{}, false, nil
+	}
+	if err != nil {
+		return schedule.Schedule{}, false, err
+	}
+	if previous.Fingerprint != receipt.fingerprint {
+		return schedule.Schedule{}, false, schedule.Fail(409, "idempotency_conflict", "Key was used with a different request.")
+	}
+	if previous.ScheduleID != current.ID || previous.OwnerRevision != current.OwnerRevision {
+		return schedule.Schedule{}, false, schedule.Fail(409, "idempotency_replay_unavailable", "The previous result is no longer available.")
+	}
+	if previous.AppliedRevision != current.EditRevision {
+		return schedule.Schedule{}, false, schedule.Fail(409, "already_applied_current_changed", "The previous update was applied; the schedule has since changed.")
+	}
+	out := record(current)
+	if err := summary(ctx, q, &out); err != nil {
+		return schedule.Schedule{}, false, err
+	}
+	return out, true, nil
+}
+
+func (s *Store) replayUpdate(ctx context.Context, actor access.Principal, id uuid.UUID, receipt updateReceipt) (schedule.Schedule, bool, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return schedule.Schedule{}, false, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	q := db.New(tx)
+	row, err := q.LockSchedule(ctx, id)
+	if err != nil {
+		return schedule.Schedule{}, false, missing(err)
+	}
+	if err := actor.RequireManage(row.OwnerEmail); err != nil {
+		return schedule.Schedule{}, false, err
+	}
+	if row.DeletedAt != nil {
+		return schedule.Schedule{}, false, schedule.Fail(409, "schedule_deleted", "Deleted schedules cannot be edited.")
+	}
+	return updateReplay(ctx, q, row, receipt)
+}
+
 var errSelectionChanged = errors.New("schedule selection changed during validation")
 
-func (s *Store) update(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, checked db.Schedule, epoch, revision string) (schedule.Schedule, error) {
+func (s *Store) update(ctx context.Context, actor access.Principal, id uuid.UUID, patch []byte, checked db.Schedule, epoch, revision string, receipt *updateReceipt) (schedule.Schedule, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return schedule.Schedule{}, err
@@ -259,6 +391,11 @@ func (s *Store) update(ctx context.Context, actor access.Principal, id uuid.UUID
 	}
 	if row.DeletedAt != nil {
 		return schedule.Schedule{}, schedule.Fail(409, "schedule_deleted", "Deleted schedules cannot be edited.")
+	}
+	if receipt != nil {
+		if result, found, err := updateReplay(ctx, q, row, *receipt); err != nil || found {
+			return result, err
+		}
 	}
 	if revision != "" && Revision(epoch, id, row.EditRevision) != revision {
 		return schedule.Schedule{}, schedule.Fail(412, "schedule_revision_conflict", "Schedule revision has changed.")
@@ -305,10 +442,19 @@ func (s *Store) update(ctx context.Context, actor access.Principal, id uuid.UUID
 	if err != nil {
 		return schedule.Schedule{}, err
 	}
+	out := record(row)
+	if receipt != nil {
+		_, err = q.InsertUpdateReceipt(ctx, db.InsertUpdateReceiptParams{Key: receipt.key, Fingerprint: receipt.fingerprint, ScheduleID: row.ID, OwnerRevision: row.OwnerRevision, AppliedRevision: row.EditRevision})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return schedule.Schedule{}, schedule.Fail(409, "idempotency_conflict", "Key was used with a different request.")
+		}
+		if err != nil {
+			return schedule.Schedule{}, err
+		}
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return schedule.Schedule{}, err
 	}
-	out := record(row)
 	err = summary(ctx, db.New(s.Pool), &out)
 	return out, err
 }
