@@ -1,0 +1,42 @@
+# TEST ONLY: generate Core bindings from a pinned public source commit.
+name: Core schedule code generation
+on:
+  push:
+    branches: [ops/core-schedule-codegen-20261211]
+permissions:
+  contents: read
+concurrency:
+  group: core-schedule-codegen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: borozdmu/orpheus
+          ref: 3cc566c8196951814cc588ad26f0ca2bb37e4ba1
+          path: core
+          persist-credentials: false
+      - name: Generate API and database bindings
+        working-directory: core
+        run: make generate
+      - name: Save allowlisted patch and source provenance
+        working-directory: core
+        run: |
+          git rev-parse HEAD > generated-source-sha.txt
+          git add -A -- internal/api/generated.go client/client.gen.go internal/runauthorityapi/generated.go internal/store/db
+          git diff --cached --binary -- internal/api/generated.go client/client.gen.go internal/runauthorityapi/generated.go internal/store/db > generated.patch
+          if test -n "$(git status --porcelain --untracked-files=all -- . ':!internal/api/generated.go' ':!client/client.gen.go' ':!internal/runauthorityapi/generated.go' ':!internal/store/db' ':!generated.patch' ':!generated-source-sha.txt')"; then
+            echo 'Unexpected changes outside the generated allowlist' >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-schedule-generated-patch
+          path: |
+            core/generated.patch
+            core/generated-source-sha.txt
+          if-no-files-found: error
+          retention-days: 1
