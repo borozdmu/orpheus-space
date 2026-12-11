@@ -168,7 +168,7 @@ func (q *Queries) GetUpdateReceipt(ctx context.Context, key uuid.UUID) (GetUpdat
 }
 
 const insertUpdateReceipt = `-- name: InsertUpdateReceipt :one
-INSERT INTO schedule_update_receipts (key,fingerprint,schedule_id,owner_revision,applied_revision) VALUES ($1,$2,$3,$4,$5)
+INSERT INTO schedule_update_receipts (key,fingerprint,schedule_id,owner_revision,applied_revision,epoch_binding) VALUES ($1,$2,$3,$4,$5,$6)
 ON CONFLICT DO NOTHING RETURNING key
 `
 
@@ -178,6 +178,7 @@ type InsertUpdateReceiptParams struct {
 	ScheduleID      uuid.UUID `json:"schedule_id"`
 	OwnerRevision   int64     `json:"owner_revision"`
 	AppliedRevision int64     `json:"applied_revision"`
+	EpochBinding    string    `json:"epoch_binding"`
 }
 
 func (q *Queries) InsertUpdateReceipt(ctx context.Context, arg InsertUpdateReceiptParams) (uuid.UUID, error) {
@@ -187,6 +188,7 @@ func (q *Queries) InsertUpdateReceipt(ctx context.Context, arg InsertUpdateRecei
 		arg.ScheduleID,
 		arg.OwnerRevision,
 		arg.AppliedRevision,
+		arg.EpochBinding,
 	)
 	var key uuid.UUID
 	err := row.Scan(&key)
@@ -298,6 +300,54 @@ func (q *Queries) LockSchedule(ctx context.Context, id uuid.UUID) (Schedule, err
 		&i.EditRevision,
 		&i.OwnerRevision,
 	)
+	return i, err
+}
+
+const lockScheduleReceiptScope = `-- name: LockScheduleReceiptScope :one
+SELECT owner_email, owner_revision, deleted_at FROM schedules
+WHERE id=@id::uuid AND deleted_at IS NULL
+  AND ($1::boolean OR ($2::text <> '' AND owner_email = $2::text))
+FOR SHARE
+`
+
+type LockScheduleReceiptScopeParams struct {
+	ManageAll  bool   `json:"manage_all"`
+	ActorEmail string `json:"actor_email"`
+}
+
+type LockScheduleReceiptScopeRow struct {
+	OwnerEmail    *string    `json:"owner_email"`
+	OwnerRevision int64      `json:"owner_revision"`
+	DeletedAt     *time.Time `json:"deleted_at"`
+}
+
+func (q *Queries) LockScheduleReceiptScope(ctx context.Context, arg LockScheduleReceiptScopeParams) (LockScheduleReceiptScopeRow, error) {
+	row := q.db.QueryRow(ctx, lockScheduleReceiptScope, arg.ManageAll, arg.ActorEmail)
+	var i LockScheduleReceiptScopeRow
+	err := row.Scan(&i.OwnerEmail, &i.OwnerRevision, &i.DeletedAt)
+	return i, err
+}
+
+const lookupUpdateReceipt = `-- name: LookupUpdateReceipt :one
+SELECT applied_revision, epoch_binding FROM schedule_update_receipts
+WHERE key=$1 AND schedule_id=$2 AND owner_revision=$3
+`
+
+type LookupUpdateReceiptParams struct {
+	Key           uuid.UUID `json:"key"`
+	ScheduleID    uuid.UUID `json:"schedule_id"`
+	OwnerRevision int64     `json:"owner_revision"`
+}
+
+type LookupUpdateReceiptRow struct {
+	AppliedRevision int64  `json:"applied_revision"`
+	EpochBinding    string `json:"epoch_binding"`
+}
+
+func (q *Queries) LookupUpdateReceipt(ctx context.Context, arg LookupUpdateReceiptParams) (LookupUpdateReceiptRow, error) {
+	row := q.db.QueryRow(ctx, lookupUpdateReceipt, arg.Key, arg.ScheduleID, arg.OwnerRevision)
+	var i LookupUpdateReceiptRow
+	err := row.Scan(&i.AppliedRevision, &i.EpochBinding)
 	return i, err
 }
 
