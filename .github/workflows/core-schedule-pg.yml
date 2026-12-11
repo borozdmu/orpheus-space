@@ -6,6 +6,29 @@ on:
 permissions:
   contents: read
 jobs:
+  fix-guidance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: borozdmu/orpheus
+          ref: 3798102f4a797c73d4f52fe75e31b1144584a192
+          path: core
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Capture go fix suggestions
+        working-directory: core
+        run: go fix -diff ./... > "$RUNNER_TEMP/go-fix.patch" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-go-fix-guidance
+          path: ${{ runner.temp }}/go-fix.patch
+          if-no-files-found: error
+          retention-days: 1
   standard-check:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
