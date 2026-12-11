@@ -1,0 +1,95 @@
+# TEST ONLY: Core on an ephemeral GitHub-hosted runner and disposable PostgreSQL.
+name: Core schedule PostgreSQL validation
+on:
+  push:
+    branches: [ops/core-schedule-pg-validation-20261211]
+permissions:
+  contents: read
+jobs:
+  standard-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: borozdmu/orpheus
+          ref: 3798102f4a797c73d4f52fe75e31b1144584a192
+          path: core
+          persist-credentials: false
+      - name: Require disposable hosted runner
+        run: test "${RUNNER_ENVIRONMENT:-}" = github-hosted && test "${GITHUB_ACTIONS:-}" = true
+      - name: Run existing Core checks
+        working-directory: core
+        run: make check
+  schedule-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: synthetic
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: synthetic
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U synthetic -d synthetic"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: borozdmu/orpheus
+          ref: 3798102f4a797c73d4f52fe75e31b1144584a192
+          path: core
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: Require disposable hosted runner
+        run: test "${RUNNER_ENVIRONMENT:-}" = github-hosted && test "${GITHUB_ACTIONS:-}" = true
+      - name: Build and provision synthetic root-owned fixture
+        working-directory: core
+        run: |
+          go build -o "$RUNNER_TEMP/orpheus-fixture" ./cmd/orpheus
+          bash scripts/test-schedule-fixture.sh "$RUNNER_TEMP/orpheus-fixture" "$GITHUB_ENV"
+      - name: Run mandatory protected-file and PostgreSQL tests
+        working-directory: core
+        env:
+          TEST_DATABASE_URL: postgres://synthetic:synthetic-only@127.0.0.1:55432/synthetic?sslmode=disable
+        run: |
+          set -euo pipefail
+          test "$ORPHEUS_TEST_SCHEDULE_ANCHOR" = 1
+          GO_BINARY="$(command -v go)"
+          run_test() {
+            sudo setpriv --reuid="$(id -u)" --regid="$(id -g)" --groups="$ORPHEUS_TEST_SCHEDULE_GROUPS" \
+              --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \
+              env -i PATH="$PATH" HOME="$HOME" TEST_DATABASE_URL="$TEST_DATABASE_URL" \
+              ORPHEUS_TEST_SCHEDULE_ANCHOR="$ORPHEUS_TEST_SCHEDULE_ANCHOR" \
+              ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE="$ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE" \
+              ORPHEUS_TEST_SCHEDULE_GID="$ORPHEUS_TEST_SCHEDULE_GID" \
+              ORPHEUS_TEST_SCHEDULE_KEY_FILE="$ORPHEUS_TEST_SCHEDULE_KEY_FILE" \
+              ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_FILE="$ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_FILE" \
+              ORPHEUS_TEST_SCHEDULE_BEARER_KEY_FILE="$ORPHEUS_TEST_SCHEDULE_BEARER_KEY_FILE" \
+              ORPHEUS_TEST_SCHEDULE_ROTATED_KEY_FILE="$ORPHEUS_TEST_SCHEDULE_ROTATED_KEY_FILE" \
+              ORPHEUS_TEST_SCHEDULE_UNSAFE="$ORPHEUS_TEST_SCHEDULE_UNSAFE" \
+              ORPHEUS_TEST_SCHEDULE_KEY_GID="$ORPHEUS_TEST_SCHEDULE_KEY_GID" \
+              ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_GID="$ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_GID" \
+              ORPHEUS_SCHEDULE_PRIVATE_GIDS="$ORPHEUS_SCHEDULE_PRIVATE_GIDS" \
+              "$GO_BINARY" test -json -count=1 "$@"
+          }
+          run_test -run '^TestOperatorFileFixture$' ./internal/operatorfile | tee "$RUNNER_TEMP/operator.jsonl"
+          run_test -run '^TestRealSharedTenantScheduleIsolation$' ./cmd/orpheus | tee "$RUNNER_TEMP/tenants.jsonl"
+          run_test -tags=integration -run '^TestScheduleAdmissionRealAnchorAndPostgres$' ./internal/httpserver | tee "$RUNNER_TEMP/admission.jsonl"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          for filename, test in [('operator.jsonl', 'TestOperatorFileFixture'), ('tenants.jsonl', 'TestRealSharedTenantScheduleIsolation'), ('admission.jsonl', 'TestScheduleAdmissionRealAnchorAndPostgres')]:
+              events = [json.loads(line) for line in (root / filename).read_text().splitlines()]
+              actions = [item['Action'] for item in events if item.get('Test') == test]
+              all_actions = [item['Action'] for item in events if item.get('Test') == test or item.get('Test', '').startswith(test + '/')]
+              if 'pass' not in actions or 'skip' in all_actions or 'fail' in all_actions:
+                  raise SystemExit('required test or subtest did not pass: ' + test)
+              print('Required test passed:', test)
+          PY
