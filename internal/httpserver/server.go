@@ -127,7 +127,7 @@ func (s *Server) UpdateScheduleRevision(ctx context.Context, r api.UpdateSchedul
 	if err != nil {
 		return nil, err
 	}
-	out, err := s.Store.UpdateRevision(ctx, principal(ctx), r.ID, raw, s.Config.RevisionEpoch, r.Params.IfScheduleRevision)
+	out, err := s.Store.UpdateRevision(ctx, principal(ctx), r.ID, raw, s.Config.RevisionEpoch, r.Params.IfScheduleRevision, r.Params.IdempotencyKey)
 	if err != nil {
 		return nil, err
 	}

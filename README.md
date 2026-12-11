@@ -84,15 +84,25 @@ an ongoing traversal; edits and deletions reflect current data.
 editable fields and deletion. It is an opaque edit token, not an ETag of the
 response: execution history, next run, links and `can_edit` may change independently.
 `PATCH` on the same v2 path requires exactly one `If-Schedule-Revision` from that
-GET. A mismatch returns 412 `schedule_revision_conflict` without applying changes
-when request validation and catalog checks succeed; other errors can take precedence.
-Fetch again and resolve the conflict before retrying. Authorization and current
-ownership are still checked. Existing v1 clients and their unconditional PATCH
-remain supported. During a mixed-version rollout, old servers return 404 on v2;
-treat this as unavailable, not permission to fall back to v1. No revision implies
-no conditional write. A 503 or lost PATCH response can occur after the update
-commits and has an unknown outcome; read again before deciding what to do. Do not
-assume that either response means the update failed or retry blindly.
+GET and a nonzero UUID `Idempotency-Key`. Persist the key before sending; retry
+an ambiguous response using the identical key, revision and JSON patch; the server epoch must not have changed.
+The receipt and update commit in one Space database transaction. The receipt
+stores only a request fingerprint, schedule ID and revisions, not a copy of the
+prompt or card. Replays recheck current management access and deletion. Any owner
+change invalidates replay even if the original owner is later restored. If no later
+edit occurred, replay returns the current card; live execution fields can differ.
+If a later edit occurred, 409 `already_applied_current_changed` confirms that the
+original operation committed without returning a historical card. A key reused
+for a different request returns 409 `idempotency_conflict`; a stale revision
+without a receipt returns 412. Receipt keys never expire; operators must monitor
+storage growth. Request fingerprints may reveal information about low-entropy
+inputs: restrict database access and do not log them. Existing v1 clients and their unconditional PATCH are unchanged. During a
+mixed-version rollout, old servers return 404 on v2; treat this as unavailable,
+not permission to fall back to v1. A response timeout may occur after commit.
+Current access is checked while holding the schedule row lock; an already checked
+response can race a later revocation after that lock is released. Space's shared
+bearer is a service credential, not proof of a person or tenant; the gateway must
+establish those separately. The receipt does not make Space and Box storage atomic.
 
 The v2 route returns 503 unless `ORPHEUS_SCHEDULE_REVISION_EPOCH` is set to a
 nonzero canonical UUID. Use the same externally managed value on every API replica;

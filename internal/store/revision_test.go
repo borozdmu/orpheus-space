@@ -29,7 +29,7 @@ func TestConditionalConcurrentUpdates(t *testing.T) {
 	results := make(chan error, 2)
 	for _, patch := range []string{`{"name":"First"}`, `{"name":"Second"}`} {
 		wg.Go(func() {
-			_, err := s.UpdateRevision(t.Context(), actor, created.ID, []byte(patch), testEpoch, revision)
+			_, err := s.UpdateRevision(t.Context(), actor, created.ID, []byte(patch), testEpoch, revision, uuid.New())
 			results <- err
 		})
 	}
@@ -80,15 +80,15 @@ func TestRevisionTracksOldWritersAndNotWorkerState(t *testing.T) {
 	if err != nil || changed == first {
 		t.Fatal(changed, err)
 	}
-	_, err = s.UpdateRevision(t.Context(), actor, created.ID, []byte(`{"name":"Stale"}`), testEpoch, first)
+	_, err = s.UpdateRevision(t.Context(), actor, created.ID, []byte(`{"name":"Stale"}`), testEpoch, first, uuid.New())
 	requireStatus(t, err, 412)
 	_, rotated, err := s.GetRevision(t.Context(), created.ID, "1d012e19-8f78-4ad0-8271-935b383a80de")
 	if err != nil || rotated == changed {
 		t.Fatal(rotated, err)
 	}
-	_, err = s.UpdateRevision(t.Context(), actor, created.ID, []byte(`{"name":"Stale"}`), "1d012e19-8f78-4ad0-8271-935b383a80de", changed)
+	_, err = s.UpdateRevision(t.Context(), actor, created.ID, []byte(`{"name":"Stale"}`), "1d012e19-8f78-4ad0-8271-935b383a80de", changed, uuid.New())
 	requireStatus(t, err, 412)
-	if _, err = s.UpdateRevision(t.Context(), actor, created.ID, []byte(`{"name":"Current"}`), testEpoch, changed); err != nil {
+	if _, err = s.UpdateRevision(t.Context(), actor, created.ID, []byte(`{"name":"Current"}`), testEpoch, changed, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -110,9 +110,9 @@ func TestConditionalRechecksAuthorization(t *testing.T) {
 	if _, err = s.Update(t.Context(), admin, created.ID, []byte(`{"owner_email":"bob@example.com"}`)); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.UpdateRevision(t.Context(), access.Principal{Email: &alice}, created.ID, []byte(`{"name":"Denied"}`), testEpoch, revision)
+	_, err = s.UpdateRevision(t.Context(), access.Principal{Email: &alice}, created.ID, []byte(`{"name":"Denied"}`), testEpoch, revision, uuid.New())
 	requireStatus(t, err, 403)
-	_, err = s.UpdateRevision(t.Context(), access.Principal{Email: &bob}, created.ID, []byte(`{"name":"Stale"}`), testEpoch, revision)
+	_, err = s.UpdateRevision(t.Context(), access.Principal{Email: &bob}, created.ID, []byte(`{"name":"Stale"}`), testEpoch, revision, uuid.New())
 	requireStatus(t, err, 412)
 	current, err := s.Get(t.Context(), created.ID)
 	if err != nil || current.Name != input.Name {

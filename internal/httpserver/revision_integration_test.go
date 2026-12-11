@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus-space/internal/config"
 	"github.com/orpheus-agents/orpheus-space/internal/schedule"
 	"github.com/orpheus-agents/orpheus-space/internal/store"
@@ -36,8 +37,18 @@ func TestRevisionHTTP(t *testing.T) {
 		t.Fatal("missing revision")
 	}
 	request(t, h, "PATCH", v2, `{"name":"Missing"}`, headers, 422)
-	withRevision := map[string]string{"Authorization": "Bearer test-key", "If-Schedule-Revision": revision}
-	request(t, h, "PATCH", v2, `{"name":"Current"}`, withRevision, 200)
+	request(t, h, "PATCH", v2, `{"name":"Missing key"}`, map[string]string{"Authorization": "Bearer test-key", "If-Schedule-Revision": revision}, 422)
+	request(t, h, "PATCH", v2, `{"name":"Bad key"}`, map[string]string{"Authorization": "Bearer test-key", "If-Schedule-Revision": revision, "Idempotency-Key": "bad"}, 422)
+	request(t, h, "PATCH", v2, `{"name":"Nil key"}`, map[string]string{"Authorization": "Bearer test-key", "If-Schedule-Revision": revision, "Idempotency-Key": uuid.Nil.String()}, 422)
+	withRevision := map[string]string{"Authorization": "Bearer test-key", "If-Schedule-Revision": revision, "Idempotency-Key": uuid.NewString()}
+	originalKey := withRevision["Idempotency-Key"]
+	original := request(t, h, "PATCH", v2, `{"name":"Current"}`, withRevision, 200)
+	replay := request(t, h, "PATCH", v2, `{ "name" : "Current" }`, withRevision, 200)
+	if original.Body.String() != replay.Body.String() {
+		t.Fatal("replay changed response")
+	}
+	request(t, h, "PATCH", v2, `{"name":"Stale"}`, withRevision, 409)
+	withRevision["Idempotency-Key"] = uuid.NewString()
 	request(t, h, "PATCH", v2, `{"name":"Stale"}`, withRevision, 412)
 	got := request(t, h, "GET", v1, "", headers, 200)
 	if err := json.Unmarshal(got.Body.Bytes(), &task); err != nil || task.Name != "Current" {
@@ -48,7 +59,12 @@ func TestRevisionHTTP(t *testing.T) {
 		t.Fatal(current)
 	}
 	request(t, h, "PATCH", v1, `{"name":"Old client"}`, headers, 200)
-	request(t, h, "PATCH", v2, `{"name":"Stale"}`, map[string]string{"Authorization": "Bearer test-key", "If-Schedule-Revision": current}, 412)
+	request(t, h, "PATCH", v2, `{"name":"Stale"}`, map[string]string{"Authorization": "Bearer test-key", "If-Schedule-Revision": current, "Idempotency-Key": uuid.NewString()}, 412)
+	withRevision["Idempotency-Key"] = originalKey
+	applied := request(t, h, "PATCH", v2, `{"name":"Current"}`, withRevision, 409)
+	if !strings.Contains(applied.Body.String(), `"already_applied_current_changed"`) {
+		t.Fatal(applied.Body.String())
+	}
 
 	r := httptest.NewRequest(http.MethodPatch, v2, strings.NewReader(`{"name":"Duplicate"}`))
 	r.Header.Set("Authorization", "Bearer test-key")
@@ -62,8 +78,8 @@ func TestRevisionHTTP(t *testing.T) {
 	}
 }
 
-// A post-commit summary failure is reported as 503 even though the edit committed.
-func TestRevisionPostCommitSummaryFailure(t *testing.T) {
+// A post-commit summary failure is recoverable with the same receipt key.
+func TestRevisionSummaryFailureIsRecoverable(t *testing.T) {
 	cfg := config.Config{Auth: config.BrowserAuth{Mode: "api_only"}, PublicAPIKeys: []string{"test-key"}, MaxRequestBytes: 4096, RevisionEpoch: "2d012e19-8f78-4ad0-8271-935b383a80de"}
 	storage := &store.Store{DefaultProfile: "default", DefaultTemplate: "sandbox", Catalog: testutil.Catalog{}, Pool: testutil.Database(t)}
 	h, err := Handler(&Server{Core: testutil.Catalog{}, Store: storage, Config: cfg})
@@ -78,11 +94,11 @@ func TestRevisionPostCommitSummaryFailure(t *testing.T) {
 	}
 	path := "/api/v2/schedules/" + task.ID.String()
 	revision := request(t, h, "GET", path, "", headers, 200).Header().Get("Schedule-Revision")
-	// Rename the history table to force only the post-commit summary query to fail.
+	// Rename the history table to force the post-commit summary query to fail.
 	if _, err = storage.Pool.Exec(t.Context(), `ALTER TABLE schedule_occurrences RENAME TO schedule_occurrences_unavailable`); err != nil {
 		t.Fatal(err)
 	}
-	withRevision := map[string]string{"Authorization": "Bearer test-key", "If-Schedule-Revision": revision}
+	withRevision := map[string]string{"Authorization": "Bearer test-key", "If-Schedule-Revision": revision, "Idempotency-Key": uuid.NewString()}
 	request(t, h, "PATCH", path, `{"name":"Committed"}`, withRevision, 503)
 	var name string
 	if err = storage.Pool.QueryRow(t.Context(), `SELECT name FROM schedules WHERE id=$1`, task.ID).Scan(&name); err != nil || name != "Committed" {
@@ -91,7 +107,7 @@ func TestRevisionPostCommitSummaryFailure(t *testing.T) {
 	if _, err = storage.Pool.Exec(t.Context(), `ALTER TABLE schedule_occurrences_unavailable RENAME TO schedule_occurrences`); err != nil {
 		t.Fatal(err)
 	}
-	request(t, h, "PATCH", path, `{"name":"Retry"}`, withRevision, 412)
+	request(t, h, "PATCH", path, `{"name":"Committed"}`, withRevision, 200)
 }
 
 func TestRevisionDisabled(t *testing.T) {
