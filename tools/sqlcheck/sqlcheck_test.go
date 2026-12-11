@@ -37,8 +37,10 @@ func TestQueriesPrepareAgainstGooseSchema(t *testing.T) {
 		t.Fatalf("sqlc vet: %v\n%s", err, output)
 	}
 	// Prove the configured rule actually consults PostgreSQL rather than merely
-	// accepting the SQL parsed from the migration files.
-	if _, err := pool.Exec(t.Context(), "ALTER TABLE schedules DROP COLUMN name"); err != nil {
+	// accepting the SQL parsed from the migration files. Rename a queried column
+	// instead of dropping it: PostgreSQL preserves the revision trigger and its
+	// column dependency, while prepared queries against the old name must fail.
+	if _, err := pool.Exec(t.Context(), "ALTER TABLE schedules RENAME COLUMN name TO sqlcheck_missing_name"); err != nil {
 		t.Fatal(err)
 	}
 	if output, err := vet(); err == nil {

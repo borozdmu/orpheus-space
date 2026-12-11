@@ -52,6 +52,7 @@ and pin a release tag of the root module.
 | --- | --- |
 | `GET/POST /api/v1/schedules` | List/create schedules |
 | `GET/PATCH/DELETE /api/v1/schedules/{id}` | Read/edit/soft delete |
+| `GET /api/v2/schedules/{id}/edit-receipt` | Read a positive conditional-edit receipt or an unknown outcome |
 | `GET /api/v1/services` | Complete service catalog, descriptions and ENV names without values |
 | `GET /api/v1/profiles` | Public Orpheus profiles with descriptions and `is_default` |
 | `GET /api/v1/templates` | Orpheus templates with descriptions and `is_default` |
@@ -77,6 +78,89 @@ and cannot be combined with email filters. Email addresses are trimmed/lowercase
 provider-specific aliases are not merged. List order is `(created_at DESC, id DESC)`.
 Pass `next_cursor` back as `cursor` with the same filters. New inserts do not enter
 an ongoing traversal; edits and deletions reflect current data.
+
+### Conditional edits (v2)
+
+`GET /api/v2/schedules/{id}` returns `Schedule-Revision` for that row's stored
+editable fields and deletion. It is an opaque edit token, not an ETag of the
+response: execution history, next run, links and `can_edit` may change independently.
+`PATCH` on the same v2 path requires exactly one `If-Schedule-Revision` from that
+GET and a nonzero UUID `Idempotency-Key`. Persist the key before sending; retry
+an ambiguous response using the identical key, revision and JSON patch; the server epoch must not have changed.
+The receipt and update commit in one Space database transaction. The receipt
+stores only a request fingerprint, schedule ID, revisions and a domain-separated
+hash of the external epoch, not a copy of the prompt or card. Existing receipts
+without an epoch binding cannot be recovered through the read-only lookup.
+Replays recheck current management access and deletion. A subsequent owner
+change after the receipt is recorded invalidates replay, even if the original
+owner is later restored. If no later edit occurred, replay returns the current
+card; live execution fields can differ.
+If a later edit occurred, 409 `already_applied_current_changed` confirms that the
+original operation committed without returning a historical card. A key reused
+for a different request returns 409 `idempotency_conflict`; a stale revision
+without a receipt returns 412. Receipt keys never expire; operators must monitor
+storage growth.
+
+`GET /api/v2/schedules/{id}/edit-receipt` accepts the update UUID in the
+`Idempotency-Key` header and returns `applied` with the opaque applied revision,
+only when the current principal can manage the non-deleted schedule and its
+owner generation and external epoch still match. Every other case, including a
+missing or uncommitted receipt, a legacy receipt without an epoch binding, a
+subsequent owner change or ABA, a wrong schedule/key, and a changed epoch,
+returns `unknown`.
+A timeout or storage error is also an unknown outcome. **Unknown never proves
+failure and does not by itself authorize a PATCH retry.** Only the separately
+reviewed original idempotency protocol can decide whether to retry with the
+same request, key and epoch and independent current authorization.
+
+The positive receipt proves only that an edit committed under this key for this
+schedule and epoch; it does not prove which patch was intended or authorize a
+later action. The gateway must create and durably bind a unique key to its exact
+intent, reauthenticate the actor and route, and preserve the journal and epoch
+across recovery. If that continuity is lost, stop with an unknown outcome. The
+Space shared bearer is not human, tenant, or delivery-route identity. The
+returned applied revision describes the committed edit, not necessarily the
+current schedule. Generic Space permits administrators to transfer ownership in
+the conditional edit itself. That edit's receipt uses the resulting owner
+generation: the new owner who knows the key may receive `applied`, while the
+old owner receives `unknown`. A receipt does not identify the editing actor or
+prove ownership was not transferred; gateway ordinary edits must forbid transfer
+independently. Create and update keys use separate namespaces.
+
+On restore or epoch rotation, rotate the external revision epoch before serving
+traffic and fence every stale replica and old binary. Without that deployment
+fence, an old process may answer under its old epoch; this endpoint cannot prove
+the configuration is globally current. Permission and owner checks are local
+point-in-time checks, not cross-service atomic revocation.
+
+Request fingerprints may reveal information about low-entropy
+inputs: restrict database access and do not log them. Existing v1 clients and their unconditional PATCH are unchanged. During a
+mixed-version rollout, old servers return 404 on v2; treat this as unavailable,
+not permission to fall back to v1. A response timeout may occur after commit.
+Current access is checked while holding the schedule row lock; an already checked
+response can race a later revocation after that lock is released. Space's shared
+bearer is a service credential, not proof of a person or tenant; the gateway must
+establish those separately. The receipt does not make Space and Box storage atomic.
+
+The v2 route returns 503 unless `ORPHEUS_SCHEDULE_REVISION_EPOCH` is set to a
+nonzero canonical UUID. Use the same externally managed value on every API replica;
+keep it outside database backups. This is an edit-concurrency feature, not an
+access-control boundary or protection from database administrators. It does not
+make external gateway registrations and Space writes one transaction: an external
+registration can change independently before or after a Space conditional update.
+
+Before enabling conditional clients, apply migrations, ensure every writer uses the
+revision trigger, and verify that the v2 route and header work through the actual
+load balancer. Old binaries must never serve the v2 path. Before any restore,
+rollback or migration down/up, stop and drain all API and worker instances and
+other writers, disable conditional traffic, rotate the epoch to a fresh UUID on
+all API replicas, restore the database and migrations, then start only compatible
+instances with the same new epoch. Rotate on database cloning too. Never reuse an
+old epoch or run replicas with different epochs against one database. Rotation
+invalidates all previously issued revisions; clients must fetch a new one. Keep v2
+unavailable until these steps are complete; if the trigger is disabled or bypassed,
+rotate the epoch before re-enabling it. These are operational requirements, not
+conditions automatically enforced by Space.
 
 Each schedule object includes `url`, an absolute Space Web card link built from
 `ORPHEUS_PUBLIC_URL`, or null when that setting is absent. Links use the configured
@@ -201,6 +285,7 @@ configure administrators to retain browser management of shared schedules.
 | `PUBLIC_API_KEYS` | JSON array of Space Bearer keys |
 | `ORPHEUS_BROWSER_AUTH` | `api_only` (default), explicit local `anonymous`, or `saml` |
 | `ORPHEUS_PUBLIC_URL` | Exact HTTP(S) origin; web origin for schedule links and browser writes; HTTPS for SAML |
+| `ORPHEUS_SCHEDULE_REVISION_EPOCH` | Optional externally managed nonzero canonical UUID enabling v2 conditional edits; rotate after restore/rollback as described above |
 | `ORPHEUS_CONFIG_FILE` | Space access and execution TOML, default `orpheus-space.toml` |
 | `ORPHEUS_MIGRATIONS_DIR` | Goose files, default `migrations` |
 | `ORPHEUS_HOST`, `ORPHEUS_PORT` | API bind, defaults `0.0.0.0:8000` |

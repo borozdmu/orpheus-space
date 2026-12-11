@@ -166,6 +166,24 @@ func (e ProfileHarness) Valid() bool {
 	}
 }
 
+// Defines values for ScheduleEditReceiptStatus.
+const (
+	Applied ScheduleEditReceiptStatus = "applied"
+	Unknown ScheduleEditReceiptStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleEditReceiptStatus enum.
+func (e ScheduleEditReceiptStatus) Valid() bool {
+	switch e {
+	case Applied:
+		return true
+	case Unknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SessionMode.
 const (
 	New   SessionMode = "new"
@@ -429,6 +447,18 @@ type Schedule struct {
 	URL nullable.Nullable[string] `json:"url"`
 }
 
+// ScheduleEditReceipt defines model for ScheduleEditReceipt.
+type ScheduleEditReceipt struct {
+	// AppliedRevision Opaque edit revision at the committed update; present only for applied.
+	AppliedRevision *string `json:"applied_revision,omitempty"`
+
+	// Status Unknown is not evidence that the operation failed.
+	Status ScheduleEditReceiptStatus `json:"status"`
+}
+
+// ScheduleEditReceiptStatus Unknown is not evidence that the operation failed.
+type ScheduleEditReceiptStatus string
+
 // SchedulePage defines model for SchedulePage.
 type SchedulePage struct {
 	Items      []Schedule                `json:"items"`
@@ -549,6 +579,20 @@ type ListOccurrencesParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// UpdateScheduleRevisionParams defines parameters for UpdateScheduleRevision.
+type UpdateScheduleRevisionParams struct {
+	IfScheduleRevision string `json:"If-Schedule-Revision"`
+
+	// IdempotencyKey Nonzero UUID persisted by the trusted caller for identical retries. Keys are global and never expire.
+	IdempotencyKey openapi_types.UUID `json:"Idempotency-Key"`
+}
+
+// GetScheduleEditReceiptParams defines parameters for GetScheduleEditReceipt.
+type GetScheduleEditReceiptParams struct {
+	// IdempotencyKey Server-generated nonzero UUID for the conditional edit; do not put it in a URL.
+	IdempotencyKey openapi_types.UUID `json:"Idempotency-Key"`
+}
+
 // BrowserLoginParams defines parameters for BrowserLogin.
 type BrowserLoginParams struct {
 	Next *string `form:"next,omitempty" json:"next,omitempty"`
@@ -562,6 +606,9 @@ type PreviewScheduleJSONRequestBody = PreviewInput
 
 // UpdateScheduleJSONRequestBody defines body for UpdateSchedule for application/json ContentType.
 type UpdateScheduleJSONRequestBody = UpdateSchedule
+
+// UpdateScheduleRevisionJSONRequestBody defines body for UpdateScheduleRevision for application/json ContentType.
+type UpdateScheduleRevisionJSONRequestBody = UpdateSchedule
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -752,6 +799,38 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /api/v1/templates (the `GetTemplates` operationId).
 	GetTemplates(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetScheduleRevision Read a schedule and its edit revision
+	//
+	// The opaque revision covers stored editable fields and deletion, not the complete representation. This endpoint is unavailable unless an external revision epoch is configured.
+	//
+	// Corresponds with GET /api/v2/schedules/{id} (the `GetScheduleRevision` operationId).
+	GetScheduleRevision(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateScheduleRevisionWithBody Update schedule fields only if the revision matches
+	//
+	// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /api/v2/schedules/{id} (the `UpdateScheduleRevision` operationId).
+	UpdateScheduleRevisionWithBody(ctx context.Context, id ID, params *UpdateScheduleRevisionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateScheduleRevision Update schedule fields only if the revision matches
+	//
+	// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /api/v2/schedules/{id} (the `UpdateScheduleRevision` operationId).
+	UpdateScheduleRevision(ctx context.Context, id ID, params *UpdateScheduleRevisionParams, body UpdateScheduleRevisionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetScheduleEditReceipt Look up a committed conditional schedule edit
+	//
+	// Returns only a positive receipt for the supplied update key, schedule, current owner generation and configured revision epoch. Unknown includes an absent, uncommitted, deleted, inaccessible, legacy or previous-epoch receipt. Unknown, a timeout, or any error never proves that an edit failed and does not by itself authorize retrying PATCH. Only the separately reviewed original idempotency protocol can decide a retry using the same request, key and epoch with current gateway authorization. A positive response proves only that some conditional edit committed under this key for this schedule; the trusted gateway must separately bind the key to its durable intent and reauthorize the current actor, workspace and delivery route. If an administrator transfers ownership in the conditional edit itself, its receipt belongs to the resulting owner generation; the new owner who knows the key may receive applied, while the old owner receives unknown. This does not identify the editing actor or prove ownership was not transferred; the gateway must prohibit transfers for ordinary edits independently. Bearer credentials do not establish actor, tenant or route identity. Create and update key namespaces are separate.
+	//
+	// Corresponds with GET /api/v2/schedules/{id}/edit-receipt (the `GetScheduleEditReceipt` operationId).
+	GetScheduleEditReceipt(ctx context.Context, id ID, params *GetScheduleEditReceiptParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// BrowserCallback Consume a signed SAML HTTP-POST response
 	//
@@ -1066,6 +1145,78 @@ func (c *Client) GetServices(ctx context.Context, reqEditors ...RequestEditorFn)
 // Corresponds with GET /api/v1/templates (the `GetTemplates` operationId).
 func (c *Client) GetTemplates(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetTemplatesRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetScheduleRevision Read a schedule and its edit revision
+//
+// The opaque revision covers stored editable fields and deletion, not the complete representation. This endpoint is unavailable unless an external revision epoch is configured.
+//
+// Corresponds with GET /api/v2/schedules/{id} (the `GetScheduleRevision` operationId).
+func (c *Client) GetScheduleRevision(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetScheduleRevisionRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateScheduleRevisionWithBody Update schedule fields only if the revision matches
+//
+// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /api/v2/schedules/{id} (the `UpdateScheduleRevision` operationId).
+func (c *Client) UpdateScheduleRevisionWithBody(ctx context.Context, id ID, params *UpdateScheduleRevisionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateScheduleRevisionRequestWithBody(c.Server, id, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateScheduleRevision Update schedule fields only if the revision matches
+//
+// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /api/v2/schedules/{id} (the `UpdateScheduleRevision` operationId).
+func (c *Client) UpdateScheduleRevision(ctx context.Context, id ID, params *UpdateScheduleRevisionParams, body UpdateScheduleRevisionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateScheduleRevisionRequest(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetScheduleEditReceipt Look up a committed conditional schedule edit
+//
+// Returns only a positive receipt for the supplied update key, schedule, current owner generation and configured revision epoch. Unknown includes an absent, uncommitted, deleted, inaccessible, legacy or previous-epoch receipt. Unknown, a timeout, or any error never proves that an edit failed and does not by itself authorize retrying PATCH. Only the separately reviewed original idempotency protocol can decide a retry using the same request, key and epoch with current gateway authorization. A positive response proves only that some conditional edit committed under this key for this schedule; the trusted gateway must separately bind the key to its durable intent and reauthorize the current actor, workspace and delivery route. If an administrator transfers ownership in the conditional edit itself, its receipt belongs to the resulting owner generation; the new owner who knows the key may receive applied, while the old owner receives unknown. This does not identify the editing actor or prove ownership was not transferred; the gateway must prohibit transfers for ordinary edits independently. Bearer credentials do not establish actor, tenant or route identity. Create and update key namespaces are separate.
+//
+// Corresponds with GET /api/v2/schedules/{id}/edit-receipt (the `GetScheduleEditReceipt` operationId).
+func (c *Client) GetScheduleEditReceipt(ctx context.Context, id ID, params *GetScheduleEditReceiptParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetScheduleEditReceiptRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -1778,6 +1929,156 @@ func NewGetTemplatesRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewGetScheduleRevisionRequest constructs an http.Request for the GetScheduleRevision method
+func NewGetScheduleRevisionRequest(server string, id ID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v2/schedules/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateScheduleRevisionRequest calls the generic UpdateScheduleRevision builder with application/json body
+func NewUpdateScheduleRevisionRequest(server string, id ID, params *UpdateScheduleRevisionParams, body UpdateScheduleRevisionJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateScheduleRevisionRequestWithBody(server, id, params, "application/json", bodyReader)
+}
+
+// NewUpdateScheduleRevisionRequestWithBody constructs an http.Request for the UpdateScheduleRevision method, with any body, and a specified content type
+func NewUpdateScheduleRevisionRequestWithBody(server string, id ID, params *UpdateScheduleRevisionParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v2/schedules/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Schedule-Revision", params.IfScheduleRevision, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("If-Schedule-Revision", headerParam0)
+
+		var headerParam1 string
+
+		headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uuid"})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam1)
+
+	}
+
+	return req, nil
+}
+
+// NewGetScheduleEditReceiptRequest constructs an http.Request for the GetScheduleEditReceipt method
+func NewGetScheduleEditReceiptRequest(server string, id ID, params *GetScheduleEditReceiptParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v2/schedules/%s/edit-receipt", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uuid"})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+	}
+
+	return req, nil
+}
+
 // NewBrowserCallbackRequest constructs an http.Request for the BrowserCallback method
 func NewBrowserCallbackRequest(server string) (*http.Request, error) {
 	var err error
@@ -2096,6 +2397,42 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/v1/templates (the `GetTemplates` operationId).
 	GetTemplatesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetTemplatesHTTPResponse, error)
+
+	// GetScheduleRevisionWithResponse Read a schedule and its edit revision
+	//
+	// The opaque revision covers stored editable fields and deletion, not the complete representation. This endpoint is unavailable unless an external revision epoch is configured.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v2/schedules/{id} (the `GetScheduleRevision` operationId).
+	GetScheduleRevisionWithResponse(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*GetScheduleRevisionHTTPResponse, error)
+
+	// UpdateScheduleRevisionWithBodyWithResponse Update schedule fields only if the revision matches
+	//
+	// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /api/v2/schedules/{id} (the `UpdateScheduleRevision` operationId).
+	UpdateScheduleRevisionWithBodyWithResponse(ctx context.Context, id ID, params *UpdateScheduleRevisionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateScheduleRevisionHTTPResponse, error)
+
+	// UpdateScheduleRevisionWithResponse Update schedule fields only if the revision matches
+	//
+	// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /api/v2/schedules/{id} (the `UpdateScheduleRevision` operationId).
+	UpdateScheduleRevisionWithResponse(ctx context.Context, id ID, params *UpdateScheduleRevisionParams, body UpdateScheduleRevisionJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateScheduleRevisionHTTPResponse, error)
+
+	// GetScheduleEditReceiptWithResponse Look up a committed conditional schedule edit
+	//
+	// Returns only a positive receipt for the supplied update key, schedule, current owner generation and configured revision epoch. Unknown includes an absent, uncommitted, deleted, inaccessible, legacy or previous-epoch receipt. Unknown, a timeout, or any error never proves that an edit failed and does not by itself authorize retrying PATCH. Only the separately reviewed original idempotency protocol can decide a retry using the same request, key and epoch with current gateway authorization. A positive response proves only that some conditional edit committed under this key for this schedule; the trusted gateway must separately bind the key to its durable intent and reauthorize the current actor, workspace and delivery route. If an administrator transfers ownership in the conditional edit itself, its receipt belongs to the resulting owner generation; the new owner who knows the key may receive applied, while the old owner receives unknown. This does not identify the editing actor or prove ownership was not transferred; the gateway must prohibit transfers for ordinary edits independently. Bearer credentials do not establish actor, tenant or route identity. Create and update key namespaces are separate.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v2/schedules/{id}/edit-receipt (the `GetScheduleEditReceipt` operationId).
+	GetScheduleEditReceiptWithResponse(ctx context.Context, id ID, params *GetScheduleEditReceiptParams, reqEditors ...RequestEditorFn) (*GetScheduleEditReceiptHTTPResponse, error)
 
 	// BrowserCallbackWithResponse Consume a signed SAML HTTP-POST response
 	//
@@ -2845,6 +3182,171 @@ func (r GetTemplatesHTTPResponse) ContentType() string {
 	return ""
 }
 
+// GetScheduleRevisionHTTPResponse200Headers the declared response headers of an HTTP 200 response for GetScheduleRevision
+type GetScheduleRevisionHTTPResponse200Headers struct {
+	ScheduleRevision string
+}
+
+type GetScheduleRevisionHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Schedule
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Problem
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetScheduleRevisionHTTPResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetScheduleRevisionHTTPResponse) GetJSON200() *Schedule {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r GetScheduleRevisionHTTPResponse) GetJSONDefault() *Problem {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetScheduleRevisionHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetScheduleRevisionHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetScheduleRevisionHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetScheduleRevisionHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type UpdateScheduleRevisionHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Schedule
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Problem
+	// JSON412 the response for an HTTP 412 `application/json` response
+	JSON412 *Problem
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Problem
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdateScheduleRevisionHTTPResponse) GetJSON200() *Schedule {
+	return r.JSON200
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r UpdateScheduleRevisionHTTPResponse) GetJSON409() *Problem {
+	return r.JSON409
+}
+
+// GetJSON412 returns the response for an HTTP 412 `application/json` response
+func (r UpdateScheduleRevisionHTTPResponse) GetJSON412() *Problem {
+	return r.JSON412
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r UpdateScheduleRevisionHTTPResponse) GetJSONDefault() *Problem {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateScheduleRevisionHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateScheduleRevisionHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateScheduleRevisionHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateScheduleRevisionHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetScheduleEditReceiptHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ScheduleEditReceipt
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Problem
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetScheduleEditReceiptHTTPResponse) GetJSON200() *ScheduleEditReceipt {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r GetScheduleEditReceiptHTTPResponse) GetJSONDefault() *Problem {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetScheduleEditReceiptHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetScheduleEditReceiptHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetScheduleEditReceiptHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetScheduleEditReceiptHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // BrowserCallbackHTTPResponse303Headers the declared response headers of an HTTP 303 response for BrowserCallback
 type BrowserCallbackHTTPResponse303Headers struct {
 	Location *string
@@ -3269,6 +3771,66 @@ func (c *ClientWithResponses) GetTemplatesWithResponse(ctx context.Context, reqE
 		return nil, err
 	}
 	return ParseGetTemplatesHTTPResponse(rsp)
+}
+
+// GetScheduleRevisionWithResponse Read a schedule and its edit revision
+//
+// The opaque revision covers stored editable fields and deletion, not the complete representation. This endpoint is unavailable unless an external revision epoch is configured.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v2/schedules/{id} (the `GetScheduleRevision` operationId).
+func (c *ClientWithResponses) GetScheduleRevisionWithResponse(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*GetScheduleRevisionHTTPResponse, error) {
+	rsp, err := c.GetScheduleRevision(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetScheduleRevisionHTTPResponse(rsp)
+}
+
+// UpdateScheduleRevisionWithBodyWithResponse Update schedule fields only if the revision matches
+//
+// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /api/v2/schedules/{id} (the `UpdateScheduleRevision` operationId).
+func (c *ClientWithResponses) UpdateScheduleRevisionWithBodyWithResponse(ctx context.Context, id ID, params *UpdateScheduleRevisionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateScheduleRevisionHTTPResponse, error) {
+	rsp, err := c.UpdateScheduleRevisionWithBody(ctx, id, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateScheduleRevisionHTTPResponse(rsp)
+}
+
+// UpdateScheduleRevisionWithResponse Update schedule fields only if the revision matches
+//
+// Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /api/v2/schedules/{id} (the `UpdateScheduleRevision` operationId).
+func (c *ClientWithResponses) UpdateScheduleRevisionWithResponse(ctx context.Context, id ID, params *UpdateScheduleRevisionParams, body UpdateScheduleRevisionJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateScheduleRevisionHTTPResponse, error) {
+	rsp, err := c.UpdateScheduleRevision(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateScheduleRevisionHTTPResponse(rsp)
+}
+
+// GetScheduleEditReceiptWithResponse Look up a committed conditional schedule edit
+//
+// Returns only a positive receipt for the supplied update key, schedule, current owner generation and configured revision epoch. Unknown includes an absent, uncommitted, deleted, inaccessible, legacy or previous-epoch receipt. Unknown, a timeout, or any error never proves that an edit failed and does not by itself authorize retrying PATCH. Only the separately reviewed original idempotency protocol can decide a retry using the same request, key and epoch with current gateway authorization. A positive response proves only that some conditional edit committed under this key for this schedule; the trusted gateway must separately bind the key to its durable intent and reauthorize the current actor, workspace and delivery route. If an administrator transfers ownership in the conditional edit itself, its receipt belongs to the resulting owner generation; the new owner who knows the key may receive applied, while the old owner receives unknown. This does not identify the editing actor or prove ownership was not transferred; the gateway must prohibit transfers for ordinary edits independently. Bearer credentials do not establish actor, tenant or route identity. Create and update key namespaces are separate.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v2/schedules/{id}/edit-receipt (the `GetScheduleEditReceipt` operationId).
+func (c *ClientWithResponses) GetScheduleEditReceiptWithResponse(ctx context.Context, id ID, params *GetScheduleEditReceiptParams, reqEditors ...RequestEditorFn) (*GetScheduleEditReceiptHTTPResponse, error) {
+	rsp, err := c.GetScheduleEditReceipt(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetScheduleEditReceiptHTTPResponse(rsp)
 }
 
 // BrowserCallbackWithResponse Consume a signed SAML HTTP-POST response
@@ -3803,6 +4365,132 @@ func ParseGetTemplatesHTTPResponse(rsp *http.Response) (*GetTemplatesHTTPRespons
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest Templates
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetScheduleRevisionHTTPResponse parses an HTTP response from a GetScheduleRevisionWithResponse call
+func ParseGetScheduleRevisionHTTPResponse(rsp *http.Response) (*GetScheduleRevisionHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetScheduleRevisionHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Schedule
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetScheduleRevisionHTTPResponse200Headers
+		if values := rsp.Header.Values("Schedule-Revision"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Schedule-Revision", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ScheduleRevision = value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseUpdateScheduleRevisionHTTPResponse parses an HTTP response from a UpdateScheduleRevisionWithResponse call
+func ParseUpdateScheduleRevisionHTTPResponse(rsp *http.Response) (*UpdateScheduleRevisionHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateScheduleRevisionHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Schedule
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetScheduleEditReceiptHTTPResponse parses an HTTP response from a GetScheduleEditReceiptWithResponse call
+func ParseGetScheduleEditReceiptHTTPResponse(rsp *http.Response) (*GetScheduleEditReceiptHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetScheduleEditReceiptHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ScheduleEditReceipt
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

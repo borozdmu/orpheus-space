@@ -15,7 +15,7 @@ import (
 
 const createSchedule = `-- name: CreateSchedule :one
 INSERT INTO schedules (id,name,prompt,cron,timezone,status,model,session_mode,owner_email,services,created_at,updated_at,next_run_at,cron_started_at,profile,template)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$11,$13,$14) RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$11,$13,$14) RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision
 `
 
 type CreateScheduleParams struct {
@@ -74,6 +74,8 @@ func (q *Queries) CreateSchedule(ctx context.Context, arg CreateScheduleParams) 
 		&i.Profile,
 		&i.Template,
 		&i.Services,
+		&i.EditRevision,
+		&i.OwnerRevision,
 	)
 	return i, err
 }
@@ -109,7 +111,7 @@ func (q *Queries) GetCreateKey(ctx context.Context, key uuid.UUID) (GetCreateKey
 }
 
 const getSchedule = `-- name: GetSchedule :one
-SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services FROM schedules WHERE id=$1
+SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision FROM schedules WHERE id=$1
 `
 
 func (q *Queries) GetSchedule(ctx context.Context, id uuid.UUID) (Schedule, error) {
@@ -136,12 +138,65 @@ func (q *Queries) GetSchedule(ctx context.Context, id uuid.UUID) (Schedule, erro
 		&i.Profile,
 		&i.Template,
 		&i.Services,
+		&i.EditRevision,
+		&i.OwnerRevision,
 	)
 	return i, err
 }
 
+const getUpdateReceipt = `-- name: GetUpdateReceipt :one
+SELECT fingerprint,schedule_id,owner_revision,applied_revision FROM schedule_update_receipts WHERE key=$1
+`
+
+type GetUpdateReceiptRow struct {
+	Fingerprint     string    `json:"fingerprint"`
+	ScheduleID      uuid.UUID `json:"schedule_id"`
+	OwnerRevision   int64     `json:"owner_revision"`
+	AppliedRevision int64     `json:"applied_revision"`
+}
+
+func (q *Queries) GetUpdateReceipt(ctx context.Context, key uuid.UUID) (GetUpdateReceiptRow, error) {
+	row := q.db.QueryRow(ctx, getUpdateReceipt, key)
+	var i GetUpdateReceiptRow
+	err := row.Scan(
+		&i.Fingerprint,
+		&i.ScheduleID,
+		&i.OwnerRevision,
+		&i.AppliedRevision,
+	)
+	return i, err
+}
+
+const insertUpdateReceipt = `-- name: InsertUpdateReceipt :one
+INSERT INTO schedule_update_receipts (key,fingerprint,schedule_id,owner_revision,applied_revision,epoch_binding) VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT DO NOTHING RETURNING key
+`
+
+type InsertUpdateReceiptParams struct {
+	Key             uuid.UUID `json:"key"`
+	Fingerprint     string    `json:"fingerprint"`
+	ScheduleID      uuid.UUID `json:"schedule_id"`
+	OwnerRevision   int64     `json:"owner_revision"`
+	AppliedRevision int64     `json:"applied_revision"`
+	EpochBinding    string    `json:"epoch_binding"`
+}
+
+func (q *Queries) InsertUpdateReceipt(ctx context.Context, arg InsertUpdateReceiptParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, insertUpdateReceipt,
+		arg.Key,
+		arg.Fingerprint,
+		arg.ScheduleID,
+		arg.OwnerRevision,
+		arg.AppliedRevision,
+		arg.EpochBinding,
+	)
+	var key uuid.UUID
+	err := row.Scan(&key)
+	return key, err
+}
+
 const listSchedules = `-- name: ListSchedules :many
-SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services FROM schedules
+SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision FROM schedules
 WHERE deleted_at IS NULL
  AND sequence <= $1::bigint
  AND ($2::text = '' OR status = $2::text)
@@ -201,6 +256,8 @@ func (q *Queries) ListSchedules(ctx context.Context, arg ListSchedulesParams) ([
 			&i.Profile,
 			&i.Template,
 			&i.Services,
+			&i.EditRevision,
+			&i.OwnerRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -213,7 +270,7 @@ func (q *Queries) ListSchedules(ctx context.Context, arg ListSchedulesParams) ([
 }
 
 const lockSchedule = `-- name: LockSchedule :one
-SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services FROM schedules WHERE id=$1 FOR UPDATE
+SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision FROM schedules WHERE id=$1 FOR UPDATE
 `
 
 func (q *Queries) LockSchedule(ctx context.Context, id uuid.UUID) (Schedule, error) {
@@ -240,7 +297,58 @@ func (q *Queries) LockSchedule(ctx context.Context, id uuid.UUID) (Schedule, err
 		&i.Profile,
 		&i.Template,
 		&i.Services,
+		&i.EditRevision,
+		&i.OwnerRevision,
 	)
+	return i, err
+}
+
+const lockScheduleReceiptScope = `-- name: LockScheduleReceiptScope :one
+SELECT owner_email, owner_revision, deleted_at FROM schedules
+WHERE id=$1::uuid AND deleted_at IS NULL
+  AND ($2::boolean OR ($3::text <> '' AND owner_email = $3::text))
+FOR SHARE
+`
+
+type LockScheduleReceiptScopeParams struct {
+	ID         uuid.UUID `json:"id"`
+	ManageAll  bool      `json:"manage_all"`
+	ActorEmail string    `json:"actor_email"`
+}
+
+type LockScheduleReceiptScopeRow struct {
+	OwnerEmail    *string    `json:"owner_email"`
+	OwnerRevision int64      `json:"owner_revision"`
+	DeletedAt     *time.Time `json:"deleted_at"`
+}
+
+func (q *Queries) LockScheduleReceiptScope(ctx context.Context, arg LockScheduleReceiptScopeParams) (LockScheduleReceiptScopeRow, error) {
+	row := q.db.QueryRow(ctx, lockScheduleReceiptScope, arg.ID, arg.ManageAll, arg.ActorEmail)
+	var i LockScheduleReceiptScopeRow
+	err := row.Scan(&i.OwnerEmail, &i.OwnerRevision, &i.DeletedAt)
+	return i, err
+}
+
+const lookupUpdateReceipt = `-- name: LookupUpdateReceipt :one
+SELECT applied_revision, epoch_binding FROM schedule_update_receipts
+WHERE key=$1 AND schedule_id=$2 AND owner_revision=$3
+`
+
+type LookupUpdateReceiptParams struct {
+	Key           uuid.UUID `json:"key"`
+	ScheduleID    uuid.UUID `json:"schedule_id"`
+	OwnerRevision int64     `json:"owner_revision"`
+}
+
+type LookupUpdateReceiptRow struct {
+	AppliedRevision int64  `json:"applied_revision"`
+	EpochBinding    string `json:"epoch_binding"`
+}
+
+func (q *Queries) LookupUpdateReceipt(ctx context.Context, arg LookupUpdateReceiptParams) (LookupUpdateReceiptRow, error) {
+	row := q.db.QueryRow(ctx, lookupUpdateReceipt, arg.Key, arg.ScheduleID, arg.OwnerRevision)
+	var i LookupUpdateReceiptRow
+	err := row.Scan(&i.AppliedRevision, &i.EpochBinding)
 	return i, err
 }
 
@@ -287,7 +395,7 @@ func (q *Queries) ScheduleUpperBound(ctx context.Context) (int64, error) {
 
 const updateSchedule = `-- name: UpdateSchedule :one
 UPDATE schedules SET name=$2,prompt=$3,cron=$4,timezone=$5,status=$6,model=$7,session_mode=$8,owner_email=$9,services=$10,updated_at=$11,next_run_at=$12,cron_started_at=$13,profile=$14,template=$15
-WHERE id=$1 RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services
+WHERE id=$1 RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision
 `
 
 type UpdateScheduleParams struct {
@@ -348,6 +456,8 @@ func (q *Queries) UpdateSchedule(ctx context.Context, arg UpdateScheduleParams) 
 		&i.Profile,
 		&i.Template,
 		&i.Services,
+		&i.EditRevision,
+		&i.OwnerRevision,
 	)
 	return i, err
 }

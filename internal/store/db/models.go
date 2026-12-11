@@ -50,6 +50,8 @@ type Schedule struct {
 	Profile             string     `json:"profile"`
 	Template            string     `json:"template"`
 	Services            []string   `json:"services"`
+	EditRevision        int64      `json:"edit_revision"`
+	OwnerRevision       int64      `json:"owner_revision"`
 }
 
 type ScheduleCreateKey struct {
@@ -84,4 +86,13 @@ type ScheduleOccurrence struct {
 	FinishedAt         *time.Time `json:"finished_at"`
 	RunErrorCode       *string    `json:"run_error_code"`
 	SyncErrorCode      *string    `json:"sync_error_code"`
+}
+
+type ScheduleUpdateReceipt struct {
+	Key             uuid.UUID `json:"key"`
+	Fingerprint     string    `json:"fingerprint"`
+	ScheduleID      uuid.UUID `json:"schedule_id"`
+	OwnerRevision   int64     `json:"owner_revision"`
+	AppliedRevision int64     `json:"applied_revision"`
+	EpochBinding    string    `json:"epoch_binding"`
 }

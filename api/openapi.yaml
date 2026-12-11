@@ -114,6 +114,116 @@ paths:
           description: Success
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v2/schedules/{id}":
+    parameters:
+    - "$ref": "#/components/parameters/ID"
+    get:
+      operationId: GetScheduleRevision
+      summary: Read a schedule and its edit revision
+      description: The opaque revision covers stored editable fields and deletion, not the complete representation. This endpoint is unavailable unless an external revision epoch is configured.
+      tags: [Schedules]
+      responses:
+        '200':
+          description: The revision corresponds to the stored editable fields in this response.
+          headers:
+            Schedule-Revision:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Schedule"
+        default:
+          "$ref": "#/components/responses/Problem"
+    patch:
+      operationId: UpdateScheduleRevision
+      summary: Update schedule fields only if the revision matches
+      description: Requires one revision and a nonzero UUID idempotency key. Retrying the identical request checks current management permission, deletion and owner generation before consulting the receipt. If editable fields have not changed since the operation, it returns the current card; live execution fields can differ. If they have changed, it returns 409 with code already_applied_current_changed, confirming the operation committed without exposing an old snapshot. A different request with the same key returns 409 idempotency_conflict. A stale revision without a receipt returns 412. A 503 or lost response is ambiguous; retry the identical request with the same key. This is not actor or tenant authentication and does not make other databases atomic. Older servers can return 404; never fall back to an unconditional update. Epoch rotation invalidates receipt recovery.
+      tags: [Schedules]
+      parameters:
+      - name: If-Schedule-Revision
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: Nonzero UUID persisted by the trusted caller for identical retries. Keys are global and never expire.
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateSchedule"
+      responses:
+        '200':
+          description: Update committed. Obtain a fresh revision with GET before another conditional update.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Schedule"
+        '409':
+          description: The key conflicts, recovery is unavailable, or the operation was applied and the current schedule has changed; inspect the problem code.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Problem"
+        '412':
+          description: Revision does not match; the schedule was not changed.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Problem"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v2/schedules/{id}/edit-receipt":
+    parameters:
+    - "$ref": "#/components/parameters/ID"
+    get:
+      operationId: GetScheduleEditReceipt
+      summary: Look up a committed conditional schedule edit
+      description: >-
+        Returns only a positive receipt for the supplied update key, schedule, current
+        owner generation and configured revision epoch. Unknown includes an absent,
+        uncommitted, deleted, inaccessible, legacy or previous-epoch receipt. Unknown,
+        a timeout, or any error never proves that an edit failed and does not by itself
+        authorize retrying PATCH. Only the separately reviewed original idempotency
+        protocol can decide a retry using the same request, key and epoch with current
+        gateway authorization. A positive response proves only
+        that some conditional edit committed under this key for this schedule; the
+        trusted gateway must separately bind the key to its durable intent and
+        reauthorize the current actor, workspace and delivery route. If an administrator
+        transfers ownership in the conditional edit itself, its receipt belongs to the
+        resulting owner generation; the new owner who knows the key may receive applied,
+        while the old owner receives unknown. This does not identify the editing actor or
+        prove ownership was not transferred; the gateway must prohibit transfers for
+        ordinary edits independently. Bearer credentials do not establish actor, tenant
+        or route identity. Create and update key namespaces are separate.
+      tags: [Schedules]
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: Server-generated nonzero UUID for the conditional edit; do not put it in a URL.
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: A positive committed receipt or an explicitly unknown outcome.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ScheduleEditReceipt"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/profiles":
     get:
       operationId: GetProfiles
@@ -442,6 +552,18 @@ components:
           schema:
             "$ref": "#/components/schemas/Problem"
   schemas:
+    ScheduleEditReceipt:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [applied, unknown]
+          description: Unknown is not evidence that the operation failed.
+        applied_revision:
+          type: string
+          description: Opaque edit revision at the committed update; present only for applied.
     Problem:
       type: object
       additionalProperties: false
