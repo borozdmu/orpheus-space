@@ -52,6 +52,7 @@ and pin a release tag of the root module.
 | --- | --- |
 | `GET/POST /api/v1/schedules` | List/create schedules |
 | `GET/PATCH/DELETE /api/v1/schedules/{id}` | Read/edit/soft delete |
+| `GET /api/v2/schedules/{id}/edit-receipt` | Read a positive conditional-edit receipt or an unknown outcome |
 | `GET /api/v1/services` | Complete service catalog, descriptions and ENV names without values |
 | `GET /api/v1/profiles` | Public Orpheus profiles with descriptions and `is_default` |
 | `GET /api/v1/templates` | Orpheus templates with descriptions and `is_default` |
@@ -87,15 +88,52 @@ response: execution history, next run, links and `can_edit` may change independe
 GET and a nonzero UUID `Idempotency-Key`. Persist the key before sending; retry
 an ambiguous response using the identical key, revision and JSON patch; the server epoch must not have changed.
 The receipt and update commit in one Space database transaction. The receipt
-stores only a request fingerprint, schedule ID and revisions, not a copy of the
-prompt or card. Replays recheck current management access and deletion. Any owner
-change invalidates replay even if the original owner is later restored. If no later
-edit occurred, replay returns the current card; live execution fields can differ.
+stores only a request fingerprint, schedule ID, revisions and a domain-separated
+hash of the external epoch, not a copy of the prompt or card. Existing receipts
+without an epoch binding cannot be recovered through the read-only lookup.
+Replays recheck current management access and deletion. A subsequent owner
+change after the receipt is recorded invalidates replay, even if the original
+owner is later restored. If no later edit occurred, replay returns the current
+card; live execution fields can differ.
 If a later edit occurred, 409 `already_applied_current_changed` confirms that the
 original operation committed without returning a historical card. A key reused
 for a different request returns 409 `idempotency_conflict`; a stale revision
 without a receipt returns 412. Receipt keys never expire; operators must monitor
-storage growth. Request fingerprints may reveal information about low-entropy
+storage growth.
+
+`GET /api/v2/schedules/{id}/edit-receipt` accepts the update UUID in the
+`Idempotency-Key` header and returns `applied` with the opaque applied revision,
+only when the current principal can manage the non-deleted schedule and its
+owner generation and external epoch still match. Every other case, including a
+missing or uncommitted receipt, a legacy receipt without an epoch binding, a
+subsequent owner change or ABA, a wrong schedule/key, and a changed epoch,
+returns `unknown`.
+A timeout or storage error is also an unknown outcome. **Unknown never proves
+failure and does not by itself authorize a PATCH retry.** Only the separately
+reviewed original idempotency protocol can decide whether to retry with the
+same request, key and epoch and independent current authorization.
+
+The positive receipt proves only that an edit committed under this key for this
+schedule and epoch; it does not prove which patch was intended or authorize a
+later action. The gateway must create and durably bind a unique key to its exact
+intent, reauthenticate the actor and route, and preserve the journal and epoch
+across recovery. If that continuity is lost, stop with an unknown outcome. The
+Space shared bearer is not human, tenant, or delivery-route identity. The
+returned applied revision describes the committed edit, not necessarily the
+current schedule. Generic Space permits administrators to transfer ownership in
+the conditional edit itself. That edit's receipt uses the resulting owner
+generation: the new owner who knows the key may receive `applied`, while the
+old owner receives `unknown`. A receipt does not identify the editing actor or
+prove ownership was not transferred; gateway ordinary edits must forbid transfer
+independently. Create and update keys use separate namespaces.
+
+On restore or epoch rotation, rotate the external revision epoch before serving
+traffic and fence every stale replica and old binary. Without that deployment
+fence, an old process may answer under its old epoch; this endpoint cannot prove
+the configuration is globally current. Permission and owner checks are local
+point-in-time checks, not cross-service atomic revocation.
+
+Request fingerprints may reveal information about low-entropy
 inputs: restrict database access and do not log them. Existing v1 clients and their unconditional PATCH are unchanged. During a
 mixed-version rollout, old servers return 404 on v2; treat this as unavailable,
 not permission to fall back to v1. A response timeout may occur after commit.

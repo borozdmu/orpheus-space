@@ -94,4 +94,5 @@ type ScheduleUpdateReceipt struct {
 	ScheduleID      uuid.UUID `json:"schedule_id"`
 	OwnerRevision   int64     `json:"owner_revision"`
 	AppliedRevision int64     `json:"applied_revision"`
+	EpochBinding    string    `json:"epoch_binding"`
 }
