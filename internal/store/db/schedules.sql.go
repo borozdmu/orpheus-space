@@ -305,14 +305,15 @@ func (q *Queries) LockSchedule(ctx context.Context, id uuid.UUID) (Schedule, err
 
 const lockScheduleReceiptScope = `-- name: LockScheduleReceiptScope :one
 SELECT owner_email, owner_revision, deleted_at FROM schedules
-WHERE id=@id::uuid AND deleted_at IS NULL
-  AND ($1::boolean OR ($2::text <> '' AND owner_email = $2::text))
+WHERE id=$1::uuid AND deleted_at IS NULL
+  AND ($2::boolean OR ($3::text <> '' AND owner_email = $3::text))
 FOR SHARE
 `
 
 type LockScheduleReceiptScopeParams struct {
-	ManageAll  bool   `json:"manage_all"`
-	ActorEmail string `json:"actor_email"`
+	ID         uuid.UUID `json:"id"`
+	ManageAll  bool      `json:"manage_all"`
+	ActorEmail string    `json:"actor_email"`
 }
 
 type LockScheduleReceiptScopeRow struct {
@@ -322,7 +323,7 @@ type LockScheduleReceiptScopeRow struct {
 }
 
 func (q *Queries) LockScheduleReceiptScope(ctx context.Context, arg LockScheduleReceiptScopeParams) (LockScheduleReceiptScopeRow, error) {
-	row := q.db.QueryRow(ctx, lockScheduleReceiptScope, arg.ManageAll, arg.ActorEmail)
+	row := q.db.QueryRow(ctx, lockScheduleReceiptScope, arg.ID, arg.ManageAll, arg.ActorEmail)
 	var i LockScheduleReceiptScopeRow
 	err := row.Scan(&i.OwnerEmail, &i.OwnerRevision, &i.DeletedAt)
 	return i, err
