@@ -49,6 +49,13 @@ func TestLookupEditReceiptScopeEpochAndOwnerGeneration(t *testing.T) {
 	if err != nil || got == nil || *got != applied {
 		t.Fatalf("unexpected applied proof: %v, %v", got, err)
 	}
+	var receiptJSON string
+	if err = s.Pool.QueryRow(t.Context(), `SELECT row_to_json(r)::text FROM schedule_update_receipts r WHERE key=$1`, key).Scan(&receiptJSON); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(receiptJSON, "Secret lookup test") || strings.Contains(receiptJSON, testEpoch) {
+		t.Fatal("receipt retained prompt or raw epoch")
+	}
 	assertUnknown(access.Principal{Email: &bob}, task.ID, key, testEpoch)
 	assertUnknown(admin, uuid.New(), key, testEpoch)
 	assertUnknown(admin, other.ID, key, testEpoch)
