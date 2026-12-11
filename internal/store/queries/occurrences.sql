@@ -30,12 +30,12 @@ VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8) RETURNING *;
 -- name: AdvanceSchedule :exec
 UPDATE schedules SET next_run_at=$2 WHERE id=$1;
 -- name: PrepareOccurrence :one
-UPDATE schedule_occurrences SET state='dispatching',request_path=$2,request_body=$3,request_key=$4,fingerprint=$5,reusable=$6,updated_at=$7
+UPDATE schedule_occurrences SET state='dispatching',request_path=$2,request_body=$3,request_key=$4,fingerprint=$5,reusable=$6,updated_at=$7,private_dispatch=$8
 WHERE id=$1 AND state='pending' RETURNING *;
 -- name: MarkAttempt :one
 UPDATE schedule_occurrences SET attempts=attempts+1,uncertain=true,updated_at=$2 WHERE id=$1 AND state='dispatching' RETURNING *;
 -- name: RetryOccurrence :exec
-UPDATE schedule_occurrences SET error_code=$2,uncertain=$3,next_attempt_at=$4,updated_at=$5 WHERE id=$1;
+UPDATE schedule_occurrences SET error_code=$2,uncertain=$3,next_attempt_at=$4,updated_at=$5 WHERE id=$1 AND state='dispatching';
 -- name: FinishDispatch :exec
 UPDATE schedule_occurrences SET state=$2,error_code=$3,completed_at=$4,updated_at=$4,next_attempt_at=NULL WHERE id=$1;
 -- name: AcceptOccurrence :exec

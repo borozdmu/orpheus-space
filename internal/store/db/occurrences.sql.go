@@ -34,7 +34,7 @@ func (q *Queries) AcceptOccurrence(ctx context.Context, arg AcceptOccurrencePara
 }
 
 const activeOccurrence = `-- name: ActiveOccurrence :one
-SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code FROM schedule_occurrences WHERE schedule_id=$1 AND completed_at IS NULL
+SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch FROM schedule_occurrences WHERE schedule_id=$1 AND completed_at IS NULL
 `
 
 func (q *Queries) ActiveOccurrence(ctx context.Context, scheduleID uuid.UUID) (ScheduleOccurrence, error) {
@@ -66,6 +66,7 @@ func (q *Queries) ActiveOccurrence(ctx context.Context, scheduleID uuid.UUID) (S
 		&i.FinishedAt,
 		&i.RunErrorCode,
 		&i.SyncErrorCode,
+		&i.PrivateDispatch,
 	)
 	return i, err
 }
@@ -155,7 +156,7 @@ func (q *Queries) FinishDispatch(ctx context.Context, arg FinishDispatchParams) 
 }
 
 const getOccurrence = `-- name: GetOccurrence :one
-SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code FROM schedule_occurrences WHERE schedule_id=$1 AND id=$2
+SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch FROM schedule_occurrences WHERE schedule_id=$1 AND id=$2
 `
 
 type GetOccurrenceParams struct {
@@ -192,13 +193,14 @@ func (q *Queries) GetOccurrence(ctx context.Context, arg GetOccurrenceParams) (S
 		&i.FinishedAt,
 		&i.RunErrorCode,
 		&i.SyncErrorCode,
+		&i.PrivateDispatch,
 	)
 	return i, err
 }
 
 const insertOccurrence = `-- name: InsertOccurrence :one
 INSERT INTO schedule_occurrences(id,schedule_id,scheduled_at,state,created_at,updated_at,completed_at,request_key,error_code)
-VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8) RETURNING id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code
+VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8) RETURNING id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch
 `
 
 type InsertOccurrenceParams struct {
@@ -250,12 +252,13 @@ func (q *Queries) InsertOccurrence(ctx context.Context, arg InsertOccurrencePara
 		&i.FinishedAt,
 		&i.RunErrorCode,
 		&i.SyncErrorCode,
+		&i.PrivateDispatch,
 	)
 	return i, err
 }
 
 const lastOccurrence = `-- name: LastOccurrence :one
-SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code FROM schedule_occurrences WHERE schedule_id=$1 ORDER BY scheduled_at DESC,id DESC LIMIT 1
+SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch FROM schedule_occurrences WHERE schedule_id=$1 ORDER BY scheduled_at DESC,id DESC LIMIT 1
 `
 
 func (q *Queries) LastOccurrence(ctx context.Context, scheduleID uuid.UUID) (ScheduleOccurrence, error) {
@@ -287,12 +290,13 @@ func (q *Queries) LastOccurrence(ctx context.Context, scheduleID uuid.UUID) (Sch
 		&i.FinishedAt,
 		&i.RunErrorCode,
 		&i.SyncErrorCode,
+		&i.PrivateDispatch,
 	)
 	return i, err
 }
 
 const lastOccurrences = `-- name: LastOccurrences :many
-SELECT DISTINCT ON (schedule_id) id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code FROM schedule_occurrences
+SELECT DISTINCT ON (schedule_id) id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch FROM schedule_occurrences
 WHERE schedule_id = ANY($1::uuid[]) ORDER BY schedule_id,scheduled_at DESC,id DESC
 `
 
@@ -331,6 +335,7 @@ func (q *Queries) LastOccurrences(ctx context.Context, dollar_1 []uuid.UUID) ([]
 			&i.FinishedAt,
 			&i.RunErrorCode,
 			&i.SyncErrorCode,
+			&i.PrivateDispatch,
 		); err != nil {
 			return nil, err
 		}
@@ -343,7 +348,7 @@ func (q *Queries) LastOccurrences(ctx context.Context, dollar_1 []uuid.UUID) ([]
 }
 
 const lastSuccessfulOccurrence = `-- name: LastSuccessfulOccurrence :one
-SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code FROM schedule_occurrences
+SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch FROM schedule_occurrences
 WHERE schedule_id=$1 AND scheduled_at < $2 AND state='accepted'
 AND run_status='completed' AND completed_at IS NOT NULL AND finished_at IS NOT NULL
 ORDER BY scheduled_at DESC,id DESC LIMIT 1
@@ -383,6 +388,7 @@ func (q *Queries) LastSuccessfulOccurrence(ctx context.Context, arg LastSuccessf
 		&i.FinishedAt,
 		&i.RunErrorCode,
 		&i.SyncErrorCode,
+		&i.PrivateDispatch,
 	)
 	return i, err
 }
@@ -401,7 +407,7 @@ func (q *Queries) LatestCompletion(ctx context.Context, scheduleID uuid.UUID) (t
 }
 
 const listOccurrences = `-- name: ListOccurrences :many
-SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code FROM schedule_occurrences WHERE schedule_id = $1 AND sequence <= $2::bigint
+SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch FROM schedule_occurrences WHERE schedule_id = $1 AND sequence <= $2::bigint
 AND (NOT $3::boolean OR (scheduled_at,id) < ($4::timestamptz,$5::uuid))
 ORDER BY scheduled_at DESC,id DESC LIMIT $6::int
 `
@@ -457,6 +463,7 @@ func (q *Queries) ListOccurrences(ctx context.Context, arg ListOccurrencesParams
 			&i.FinishedAt,
 			&i.RunErrorCode,
 			&i.SyncErrorCode,
+			&i.PrivateDispatch,
 		); err != nil {
 			return nil, err
 		}
@@ -469,7 +476,7 @@ func (q *Queries) ListOccurrences(ctx context.Context, arg ListOccurrencesParams
 }
 
 const markAttempt = `-- name: MarkAttempt :one
-UPDATE schedule_occurrences SET attempts=attempts+1,uncertain=true,updated_at=$2 WHERE id=$1 AND state='dispatching' RETURNING id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code
+UPDATE schedule_occurrences SET attempts=attempts+1,uncertain=true,updated_at=$2 WHERE id=$1 AND state='dispatching' RETURNING id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch
 `
 
 type MarkAttemptParams struct {
@@ -506,6 +513,7 @@ func (q *Queries) MarkAttempt(ctx context.Context, arg MarkAttemptParams) (Sched
 		&i.FinishedAt,
 		&i.RunErrorCode,
 		&i.SyncErrorCode,
+		&i.PrivateDispatch,
 	)
 	return i, err
 }
@@ -572,18 +580,19 @@ func (q *Queries) OccurrenceUpperBound(ctx context.Context, scheduleID uuid.UUID
 }
 
 const prepareOccurrence = `-- name: PrepareOccurrence :one
-UPDATE schedule_occurrences SET state='dispatching',request_path=$2,request_body=$3,request_key=$4,fingerprint=$5,reusable=$6,updated_at=$7
-WHERE id=$1 AND state='pending' RETURNING id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code
+UPDATE schedule_occurrences SET state='dispatching',request_path=$2,request_body=$3,request_key=$4,fingerprint=$5,reusable=$6,updated_at=$7,private_dispatch=$8
+WHERE id=$1 AND state='pending' RETURNING id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch
 `
 
 type PrepareOccurrenceParams struct {
-	ID          uuid.UUID `json:"id"`
-	RequestPath *string   `json:"request_path"`
-	RequestBody []byte    `json:"request_body"`
-	RequestKey  uuid.UUID `json:"request_key"`
-	Fingerprint *string   `json:"fingerprint"`
-	Reusable    bool      `json:"reusable"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID              uuid.UUID `json:"id"`
+	RequestPath     *string   `json:"request_path"`
+	RequestBody     []byte    `json:"request_body"`
+	RequestKey      uuid.UUID `json:"request_key"`
+	Fingerprint     *string   `json:"fingerprint"`
+	Reusable        bool      `json:"reusable"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	PrivateDispatch bool      `json:"private_dispatch"`
 }
 
 func (q *Queries) PrepareOccurrence(ctx context.Context, arg PrepareOccurrenceParams) (ScheduleOccurrence, error) {
@@ -595,6 +604,7 @@ func (q *Queries) PrepareOccurrence(ctx context.Context, arg PrepareOccurrencePa
 		arg.Fingerprint,
 		arg.Reusable,
 		arg.UpdatedAt,
+		arg.PrivateDispatch,
 	)
 	var i ScheduleOccurrence
 	err := row.Scan(
@@ -623,12 +633,13 @@ func (q *Queries) PrepareOccurrence(ctx context.Context, arg PrepareOccurrencePa
 		&i.FinishedAt,
 		&i.RunErrorCode,
 		&i.SyncErrorCode,
+		&i.PrivateDispatch,
 	)
 	return i, err
 }
 
 const retryOccurrence = `-- name: RetryOccurrence :exec
-UPDATE schedule_occurrences SET error_code=$2,uncertain=$3,next_attempt_at=$4,updated_at=$5 WHERE id=$1
+UPDATE schedule_occurrences SET error_code=$2,uncertain=$3,next_attempt_at=$4,updated_at=$5 WHERE id=$1 AND state='dispatching'
 `
 
 type RetryOccurrenceParams struct {
@@ -666,7 +677,7 @@ func (q *Queries) SaveReusableSession(ctx context.Context, arg SaveReusableSessi
 }
 
 const workOccurrences = `-- name: WorkOccurrences :many
-SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code FROM schedule_occurrences WHERE completed_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= $1 OR (state='accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1)))
+SELECT id, sequence, schedule_id, scheduled_at, state, created_at, updated_at, completed_at, request_path, request_body, request_key, fingerprint, reusable, uncertain, attempts, next_attempt_at, error_code, session_id, run_id, run_status, observed_at, execution_started_at, finished_at, run_error_code, sync_error_code, private_dispatch FROM schedule_occurrences WHERE completed_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= $1 OR (state='accepted' AND sync_error_code IS NULL AND EXISTS (SELECT 1 FROM schedules s WHERE s.id=schedule_id AND s.next_run_at <= $1)))
 ORDER BY next_attempt_at NULLS FIRST,scheduled_at,id LIMIT 100
 `
 
@@ -705,6 +716,7 @@ func (q *Queries) WorkOccurrences(ctx context.Context, nextAttemptAt *time.Time)
 			&i.FinishedAt,
 			&i.RunErrorCode,
 			&i.SyncErrorCode,
+			&i.PrivateDispatch,
 		); err != nil {
 			return nil, err
 		}

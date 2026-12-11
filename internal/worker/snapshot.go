@@ -10,6 +10,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/orpheus-agents/orpheus-space/internal/config"
+	"github.com/orpheus-agents/orpheus-space/internal/occurrenceauth"
 	"github.com/orpheus-agents/orpheus-space/internal/schedule"
 	"github.com/orpheus-agents/orpheus-space/internal/store"
 	"github.com/orpheus-agents/orpheus-space/internal/store/db"
@@ -42,7 +43,33 @@ func successTimes(occ *db.ScheduleOccurrence, location *time.Location) successfu
 	return result
 }
 
-func Builder(cfg config.Config) store.BuildSnapshot {
+func Builder(cfg config.Config) store.BuildSnapshot { return buildSnapshot(cfg, "") }
+
+// AuthenticatedBuilder uses operator enrollment keyed by exact schedule ID,
+// never model metadata, mutable service names or the legacy hook authority.
+func AuthenticatedBuilder(cfg config.Config, registry *occurrenceauth.Registry) store.BuildSnapshot {
+	cfg.Execution.Bindings = nil
+	return func(row db.Schedule, occ db.ScheduleOccurrence, last *db.ScheduleOccurrence, now time.Time) (store.Snapshot, error) {
+		key, ok := registry.ContextKey(row.ID, row.OwnerEmail, row.OwnerRevision)
+		if !ok {
+			return store.Snapshot{}, schedule.Fail(503, "occurrence_admission_unavailable", "Scheduled occurrence admission is unavailable.")
+		}
+		owner := row.OwnerEmail
+		row.OwnerEmail = nil // do not send owner email in model text or metadata
+		snapshot, err := buildSnapshot(cfg, key)(row, occ, last, now)
+		if err != nil {
+			return store.Snapshot{}, err
+		}
+		receipt, err := registry.Mint(row.ID, occ.ID, occ.RequestKey, owner, row.OwnerRevision, row.EditRevision, snapshot.Path, snapshot.Body, occ.ScheduledAt, now)
+		if err != nil {
+			return store.Snapshot{}, schedule.Fail(503, "occurrence_admission_unavailable", "Scheduled occurrence admission is unavailable.")
+		}
+		snapshot.Receipt, snapshot.BindingKey = &receipt, key
+		return snapshot, nil
+	}
+}
+
+func buildSnapshot(cfg config.Config, bindingKey string) store.BuildSnapshot {
 	return func(row db.Schedule, occ db.ScheduleOccurrence, lastSuccess *db.ScheduleOccurrence, now time.Time) (store.Snapshot, error) {
 		location, err := time.LoadLocation(row.Timezone)
 		if err != nil {
@@ -66,7 +93,8 @@ func Builder(cfg config.Config) store.BuildSnapshot {
 		fingerprintInput, _ := json.Marshal(struct {
 			Configuration coreapi.ConfigurationInput
 			Mode          string
-		}{configuration, row.SessionMode})
+			BindingKey    string `json:",omitempty"`
+		}{configuration, row.SessionMode, bindingKey})
 		if binding != nil {
 			fingerprintInput, _ = json.Marshal(struct {
 				Base         json.RawMessage

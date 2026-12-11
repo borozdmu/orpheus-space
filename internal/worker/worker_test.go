@@ -110,7 +110,7 @@ func (f *coreFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(404)
 }
-func fixture(t *testing.T) (*Worker, *coreFixture, *time.Time, schedule.Schedule) {
+func fixture(t *testing.T, owners ...string) (*Worker, *coreFixture, *time.Time, schedule.Schedule) {
 	t.Helper()
 	now := new(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
 	cfg := config.Config{}
@@ -127,6 +127,9 @@ func fixture(t *testing.T) (*Worker, *coreFixture, *time.Time, schedule.Schedule
 	}
 	in := schedule.Defaults()
 	in.Name = "Task"
+	if len(owners) == 1 {
+		in.OwnerEmail = new(owners[0])
+	}
 	in.Prompt = "Do work"
 	in.Cron = "* * * * *"
 	in.Timezone = "UTC"

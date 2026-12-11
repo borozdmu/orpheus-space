@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus-space/internal/occurrenceauth"
 	"github.com/orpheus-agents/orpheus-space/internal/schedule"
 	"github.com/orpheus-agents/orpheus-space/internal/store/db"
 )
@@ -16,6 +17,8 @@ type Snapshot struct {
 	Body        []byte
 	Fingerprint string
 	Reusable    bool
+	Receipt     *occurrenceauth.SignedIntent
+	BindingKey  string
 }
 type BuildSnapshot func(db.Schedule, db.ScheduleOccurrence, *db.ScheduleOccurrence, time.Time) (Snapshot, error)
 
@@ -78,7 +81,13 @@ func (s *Store) Plan(ctx context.Context, id uuid.UUID, now time.Time) error {
 	}
 	return tx.Commit(ctx)
 }
-func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, build BuildSnapshot) (db.ScheduleOccurrence, error) {
+
+type PrepareAdmission struct {
+	Known bool
+	Build BuildSnapshot
+}
+
+func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, build BuildSnapshot, admission ...PrepareAdmission) (db.ScheduleOccurrence, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return db.ScheduleOccurrence{}, err
@@ -112,7 +121,31 @@ func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, b
 	if err == nil {
 		lastSuccess = &previous
 	}
-	snapshot, err := build(row, occ, lastSuccess, now)
+	enrollment, enrollmentErr := q.ReadOccurrenceEnrollment(ctx, sid)
+	if enrollmentErr != nil && !errors.Is(enrollmentErr, pgx.ErrNoRows) {
+		return occ, enrollmentErr
+	}
+	marked := enrollmentErr == nil
+	var snapshot Snapshot
+	unavailable := schedule.Fail(503, "occurrence_admission_unavailable", "Scheduled occurrence admission is unavailable.")
+	switch {
+	case marked && (len(admission) != 1 || admission[0].Build == nil || enrollment.OwnerRevision != row.OwnerRevision):
+		err = unavailable
+	case marked:
+		snapshot, err = admission[0].Build(row, occ, lastSuccess, now)
+		if err == nil && (snapshot.Receipt == nil || snapshot.BindingKey != enrollment.BindingKey) {
+			err = unavailable
+		}
+	case len(admission) == 1 && admission[0].Known:
+		// A protected schedule absent from the DB enrollment may be a restore or
+		// interrupted provisioning, never evidence that legacy dispatch is allowed.
+		err = unavailable
+	default:
+		snapshot, err = build(row, occ, lastSuccess, now)
+		if err == nil && snapshot.Receipt != nil {
+			err = unavailable
+		}
+	}
 	if err != nil {
 		if problem, ok := errors.AsType[*schedule.Error](err); ok {
 			err = q.FinishDispatch(ctx, db.FinishDispatchParams{ID: id, State: "failed", ErrorCode: new(problem.Problem.Code), CompletedAt: new(now)})
@@ -124,7 +157,13 @@ func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, b
 		}
 		return occ, err
 	}
-	occ, err = q.PrepareOccurrence(ctx, db.PrepareOccurrenceParams{ID: id, RequestPath: &snapshot.Path, RequestBody: snapshot.Body, RequestKey: occ.RequestKey, Fingerprint: &snapshot.Fingerprint, Reusable: snapshot.Reusable, UpdatedAt: now})
+	if snapshot.Receipt != nil {
+		err = q.InsertDispatchReceipt(ctx, db.InsertDispatchReceiptParams{OccurrenceID: id, OwnerRevision: row.OwnerRevision, Intent: snapshot.Receipt.Raw, IntentMac: snapshot.Receipt.MAC})
+		if err != nil {
+			return occ, err
+		}
+	}
+	occ, err = q.PrepareOccurrence(ctx, db.PrepareOccurrenceParams{ID: id, RequestPath: &snapshot.Path, RequestBody: snapshot.Body, RequestKey: occ.RequestKey, Fingerprint: &snapshot.Fingerprint, Reusable: snapshot.Reusable, UpdatedAt: now, PrivateDispatch: snapshot.Receipt != nil})
 	if err != nil {
 		return occ, err
 	}

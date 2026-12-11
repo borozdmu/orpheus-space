@@ -1,0 +1,379 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Private Scheduled Occurrence Admission",
+    "version": "1.0.0",
+    "description": "Unix socket only. Exact raw-byte MAC framing and ledger invariants are specified in docs/occurrence-admission.md. The decoded intent is the Intent schema."
+  },
+  "paths": {
+    "/internal/v1/schedule-occurrences/dispatch": {
+      "post": {
+        "operationId": "dispatchScheduledOccurrence",
+        "parameters": [
+          {
+            "name": "X-Orpheus-Scheduled-Occurrence-Request-MAC",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Dispatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed matching acceptance",
+            "headers": {
+              "X-Orpheus-Scheduled-Occurrence-Response-MAC": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "No positive proof; not proof of failure or permission to dispatch again"
+          }
+        }
+      }
+    },
+    "/internal/v1/schedule-occurrences/reconcile": {
+      "post": {
+        "operationId": "reconcileScheduledOccurrence",
+        "parameters": [
+          {
+            "name": "X-Orpheus-Scheduled-Occurrence-Request-MAC",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Reconcile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed matching acceptance",
+            "headers": {
+              "X-Orpheus-Scheduled-Occurrence-Response-MAC": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "No positive proof; not proof of failure or permission to dispatch again"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Dispatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "request_id",
+          "challenge",
+          "intent",
+          "intent_signature",
+          "request_body"
+        ],
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "scheduled_occurrence_request.v1"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "challenge": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "intent": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "maxLength": 5462
+          },
+          "intent_signature": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "request_body": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "maxLength": 2796203
+          }
+        }
+      },
+      "Reconcile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "request_id",
+          "challenge",
+          "intent",
+          "intent_signature"
+        ],
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "scheduled_occurrence_request.v1"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "challenge": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "intent": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "maxLength": 5462
+          },
+          "intent_signature": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "Intent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "key_id",
+          "tenant_id",
+          "space_deployment_id",
+          "dispatch_epoch",
+          "schedule_id",
+          "occurrence_id",
+          "owner_id",
+          "owner_generation",
+          "workspace_id",
+          "instance_id",
+          "runtime_agent_id",
+          "generation_id",
+          "policy_agent",
+          "deployment_id",
+          "operator_binding_id",
+          "registration_id",
+          "registration_digest",
+          "target_digest",
+          "scheduled_at",
+          "dispatch_revision",
+          "nonce",
+          "dispatch_not_after",
+          "request_path",
+          "request_key",
+          "request_sha256"
+        ],
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "scheduled_occurrence_intent.v1"
+            ]
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$"
+          },
+          "tenant_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$"
+          },
+          "space_deployment_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dispatch_epoch": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "schedule_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "occurrence_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$"
+          },
+          "owner_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "instance_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "runtime_agent_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$"
+          },
+          "generation_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "policy_agent": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+          },
+          "deployment_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "operator_binding_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "registration_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "registration_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "target_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "scheduled_at": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+          },
+          "dispatch_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "nonce": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dispatch_not_after": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+          },
+          "request_path": {
+            "type": "string",
+            "pattern": "^/api/v1/sessions(/[0-9a-f-]{36}/runs)?$"
+          },
+          "request_key": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "request_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "Accepted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "request_id",
+          "challenge",
+          "intent_sha256",
+          "session_id",
+          "run_id",
+          "accepted_at"
+        ],
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "scheduled_occurrence_accepted.v1"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "challenge": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "intent_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "accepted_at": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+          }
+        }
+      }
+    }
+  }
+}

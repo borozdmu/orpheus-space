@@ -29,6 +29,15 @@ type BrowserSession struct {
 	Email       *string   `json:"email"`
 }
 
+type OccurrenceDispatchReceipt struct {
+	OccurrenceID     uuid.UUID `json:"occurrence_id"`
+	OwnerRevision    int64     `json:"owner_revision"`
+	Intent           []byte    `json:"intent"`
+	IntentMac        string    `json:"intent_mac"`
+	AcceptedResponse []byte    `json:"accepted_response"`
+	AcceptedMac      *string   `json:"accepted_mac"`
+}
+
 type Schedule struct {
 	ID                  uuid.UUID  `json:"id"`
 	Sequence            *int64     `json:"sequence"`
@@ -86,6 +95,13 @@ type ScheduleOccurrence struct {
 	FinishedAt         *time.Time `json:"finished_at"`
 	RunErrorCode       *string    `json:"run_error_code"`
 	SyncErrorCode      *string    `json:"sync_error_code"`
+	PrivateDispatch    bool       `json:"private_dispatch"`
+}
+
+type ScheduleOccurrenceEnrollment struct {
+	ScheduleID    uuid.UUID `json:"schedule_id"`
+	OwnerRevision int64     `json:"owner_revision"`
+	BindingKey    string    `json:"binding_key"`
 }
 
 type ScheduleUpdateReceipt struct {

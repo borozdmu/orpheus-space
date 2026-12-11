@@ -776,7 +776,9 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/schedules/{id}/occurrences/{occurrence_id} (the `GetOccurrence` operationId).
 	GetOccurrence(ctx context.Context, id ID, occurrenceID OccurrenceID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GetOccurrenceResult Explicitly fetch the current result from the Orpheus core
+	// GetOccurrenceResult Explicitly fetch the current result of an ordinary occurrence
+	//
+	// Protected occurrences use their verified delivery route and return 409 run_result_private instead of exposing an accepted result here. Pausing does not recall earlier dispatched or running work.
 	//
 	// Corresponds with GET /api/v1/schedules/{id}/occurrences/{occurrence_id}/result (the `GetOccurrenceResult` operationId).
 	GetOccurrenceResult(ctx context.Context, id ID, occurrenceID OccurrenceID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1091,7 +1093,9 @@ func (c *Client) GetOccurrence(ctx context.Context, id ID, occurrenceID Occurren
 	return c.Client.Do(req)
 }
 
-// GetOccurrenceResult Explicitly fetch the current result from the Orpheus core
+// GetOccurrenceResult Explicitly fetch the current result of an ordinary occurrence
+//
+// Protected occurrences use their verified delivery route and return 409 run_result_private instead of exposing an accepted result here. Pausing does not recall earlier dispatched or running work.
 //
 // Corresponds with GET /api/v1/schedules/{id}/occurrences/{occurrence_id}/result (the `GetOccurrenceResult` operationId).
 func (c *Client) GetOccurrenceResult(ctx context.Context, id ID, occurrenceID OccurrenceID, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2366,7 +2370,9 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/schedules/{id}/occurrences/{occurrence_id} (the `GetOccurrence` operationId).
 	GetOccurrenceWithResponse(ctx context.Context, id ID, occurrenceID OccurrenceID, reqEditors ...RequestEditorFn) (*GetOccurrenceHTTPResponse, error)
 
-	// GetOccurrenceResultWithResponse Explicitly fetch the current result from the Orpheus core
+	// GetOccurrenceResultWithResponse Explicitly fetch the current result of an ordinary occurrence
+	//
+	// Protected occurrences use their verified delivery route and return 409 run_result_private instead of exposing an accepted result here. Pausing does not recall earlier dispatched or running work.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -3717,7 +3723,9 @@ func (c *ClientWithResponses) GetOccurrenceWithResponse(ctx context.Context, id 
 	return ParseGetOccurrenceHTTPResponse(rsp)
 }
 
-// GetOccurrenceResultWithResponse Explicitly fetch the current result from the Orpheus core
+// GetOccurrenceResultWithResponse Explicitly fetch the current result of an ordinary occurrence
+//
+// Protected occurrences use their verified delivery route and return 409 run_result_private instead of exposing an accepted result here. Pausing does not recall earlier dispatched or running work.
 //
 // Returns a wrapper object for the known response body format(s).
 //

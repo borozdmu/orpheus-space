@@ -14,7 +14,12 @@ import (
 )
 
 func occurrence(row db.ScheduleOccurrence) schedule.Occurrence {
-	return schedule.Occurrence{ID: row.ID, ScheduleID: row.ScheduleID, ScheduledAt: row.ScheduledAt, State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, SessionID: row.SessionID, RunID: row.RunID, RunStatus: row.RunStatus, ObservedAt: row.ObservedAt, ExecutionStartedAt: row.ExecutionStartedAt, FinishedAt: row.FinishedAt, RunErrorCode: row.RunErrorCode, SyncErrorCode: row.SyncErrorCode, ErrorCode: row.ErrorCode, Attempts: row.Attempts, NextAttemptAt: row.NextAttemptAt}
+	view := schedule.Occurrence{ID: row.ID, ScheduleID: row.ScheduleID, ScheduledAt: row.ScheduledAt, State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, SessionID: row.SessionID, RunID: row.RunID, RunStatus: row.RunStatus, ObservedAt: row.ObservedAt, ExecutionStartedAt: row.ExecutionStartedAt, FinishedAt: row.FinishedAt, RunErrorCode: row.RunErrorCode, SyncErrorCode: row.SyncErrorCode, ErrorCode: row.ErrorCode, Attempts: row.Attempts, NextAttemptAt: row.NextAttemptAt}
+	if row.PrivateDispatch {
+		view.SessionID, view.RunID = nil, nil
+		view.PrivateDispatch = true
+	}
+	return view
 }
 func summary(ctx context.Context, q *db.Queries, s *schedule.Schedule) error {
 	row, err := q.LastOccurrence(ctx, s.ID)

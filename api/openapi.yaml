@@ -363,7 +363,8 @@ paths:
     - "$ref": "#/components/parameters/OccurrenceID"
     get:
       operationId: GetOccurrenceResult
-      summary: Explicitly fetch the current result from the Orpheus core
+      summary: Explicitly fetch the current result of an ordinary occurrence
+      description: Protected occurrences use their verified delivery route and return 409 run_result_private instead of exposing an accepted result here. Pausing does not recall earlier dispatched or running work.
       tags:
       - Schedules
       responses:

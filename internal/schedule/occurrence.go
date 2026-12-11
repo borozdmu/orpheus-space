@@ -7,6 +7,7 @@ import (
 )
 
 type Occurrence struct {
+	PrivateDispatch    bool       `json:"-"`
 	ID                 uuid.UUID  `json:"id"`
 	ScheduleID         uuid.UUID  `json:"schedule_id"`
 	ScheduledAt        time.Time  `json:"scheduled_at"`

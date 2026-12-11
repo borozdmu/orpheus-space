@@ -240,6 +240,9 @@ func (s *Server) GetOccurrenceResult(ctx context.Context, r api.GetOccurrenceRes
 	if err != nil {
 		return nil, err
 	}
+	if occ.PrivateDispatch && occ.State == "accepted" {
+		return nil, schedule.Fail(409, "run_result_private", "Scheduled results use the verified delivery route. Pausing does not stop results already in flight.")
+	}
 	if occ.RunID == nil || occ.SessionID == nil {
 		return nil, schedule.Fail(409, "run_not_started", "Run has not been accepted.")
 	}
