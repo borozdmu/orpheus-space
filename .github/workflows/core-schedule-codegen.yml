@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: 3cc566c8196951814cc588ad26f0ca2bb37e4ba1
+          ref: 94533e1dfd557e3fcf2e6d53dc2b900de3e6a43d
           path: core
           persist-credentials: false
       - name: Generate API and database bindings
