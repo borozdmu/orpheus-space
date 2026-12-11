@@ -10,7 +10,7 @@ SELECT * FROM schedules WHERE id=$1 FOR UPDATE;
 
 -- name: LockScheduleReceiptScope :one
 SELECT owner_email, owner_revision, deleted_at FROM schedules
-WHERE id=@id::uuid AND deleted_at IS NULL
+WHERE id=sqlc.arg(id)::uuid AND deleted_at IS NULL
   AND (@manage_all::boolean OR (@actor_email::text <> '' AND owner_email = @actor_email::text))
 FOR SHARE;
 
