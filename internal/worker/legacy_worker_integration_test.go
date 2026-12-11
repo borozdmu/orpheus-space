@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -13,12 +14,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus-space/internal/access"
+	"github.com/orpheus-agents/orpheus-space/internal/occurrenceauth"
 	"github.com/orpheus-agents/orpheus-space/internal/schedule"
 	"github.com/orpheus-agents/orpheus-space/internal/store/db"
 	coreapi "github.com/orpheus-agents/orpheus/client"
@@ -29,7 +32,7 @@ func TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence(t *testing.T) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal("SPACE_PINNED_OLD_WORKER must name the exact d11187f binary")
 	}
-	w, _, _, _, now, task := managedWorker(t)
+	w, corePeer, _, _, now, task := managedWorker(t)
 	var ids []uuid.UUID
 	for range 2 {
 		ordinary := task.Input
@@ -42,7 +45,7 @@ func TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence(t *testing.T) {
 	}
 	// One protected row already reached pending because the inventory was down;
 	// another is due but must be planned by the old binary itself.
-	protected := func(name string) schedule.Schedule {
+	protected := func(name string) (schedule.Schedule, *admissionPeer, *occurrenceauth.Registry) {
 		t.Helper()
 		input := task.Input
 		input.Name = name
@@ -50,15 +53,17 @@ func TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, spec := addAdmissionPeer(t, new(coreFixture), obj, name, len(name))
+		peer, spec := addAdmissionPeer(t, corePeer, obj, name, len(name))
 		registry := w.Admission
-		w.Admission = fixtureRegistry(t, spec)
+		ownedRegistry := fixtureRegistry(t, spec)
+		w.Admission = ownedRegistry
 		enroll(t, w, obj)
 		w.Admission = registry
-		return obj
+		return obj, peer, ownedRegistry
 	}
-	outage := protected("outage")
-	plannedByOld := protected("old-planner")
+	outage, _, _ := protected("outage")
+	plannedByOld, _, _ := protected("old-planner")
+	acceptedTask, acceptedPeer, acceptedRegistry := protected("accepted")
 
 	*now = time.Now().UTC().Truncate(time.Microsecond)
 	prepared := prepareManaged(t, w, task, *now)
@@ -86,10 +91,38 @@ func TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence(t *testing.T) {
 	if err != nil || upd.RowsAffected() != 0 {
 		t.Fatal("legacy MarkAttempt found private work")
 	}
+	// A new worker has already durably accepted this run before rollback. The
+	// old binary must neither re-dispatch it nor poll its protected pair publicly.
+	w.Admission = acceptedRegistry
+	w.BuildProtected = AuthenticatedBuilder(fixtureExecution(), acceptedRegistry)
+	accepted := prepareManaged(t, w, acceptedTask, *now)
+	acceptErr := func() error {
+		corePeer.mu.Unlock()
+		defer corePeer.mu.Lock()
+		return w.reconcile(t.Context(), accepted)
+	}()
+	if acceptErr != nil {
+		t.Fatal(acceptErr)
+	}
+	q := db.New(w.Store.Pool)
+	proof, err := q.ReadDispatchReceipt(t.Context(), accepted.ID)
+	if err != nil || proof.RunID == nil || proof.SessionID == nil || len(acceptedPeer.calls) != 1 {
+		t.Fatal("protected acceptance was not committed before rollback")
+	}
+	if _, err = w.Store.Update(t.Context(), access.Principal{ManageAll: true}, acceptedTask.ID, []byte(`{"status":"paused"}`)); err != nil {
+		t.Fatal(err)
+	}
+
 	var mu sync.Mutex
 	seen := map[uuid.UUID]int{}
+	protectedReads := 0
 	public := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
+			if strings.Contains(r.URL.Path, proof.SessionID.String()) || strings.Contains(r.URL.Path, proof.RunID.String()) {
+				mu.Lock()
+				protectedReads++
+				mu.Unlock()
+			}
 			rw.WriteHeader(503)
 			return
 		}
@@ -136,18 +169,23 @@ func TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- old.Wait() }()
-	t.Cleanup(func() {
-		_ = old.Process.Signal(os.Interrupt)
-		select {
-		case e := <-done:
-			if e != nil {
-				t.Errorf("pinned worker did not exit cleanly: %v", e)
+	stopOnce := new(sync.Once)
+	stopOld := func() {
+		stopOnce.Do(func() {
+			_ = old.Process.Signal(os.Interrupt)
+			select {
+			case e := <-done:
+				if e != nil {
+					t.Errorf("pinned worker did not exit cleanly: %v", e)
+				}
+			case <-time.After(4 * time.Second):
+				_ = old.Process.Kill()
+				t.Error("pinned worker did not exit")
 			}
-		case <-time.After(4 * time.Second):
-			_ = old.Process.Kill()
-			t.Error("pinned worker did not exit")
-		}
-	})
+		})
+	}
+	t.Cleanup(stopOld)
+
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
@@ -183,4 +221,34 @@ func TestPinnedOldWorkerCannotDispatchPrivatePreparedOccurrence(t *testing.T) {
 	if err != nil || row.State != "private_dispatching" || row.PrivateDispatchAttempted || row.Attempts != 0 {
 		t.Fatal("pinned worker touched private occurrence")
 	}
+	during, err := q.GetOccurrence(t.Context(), db.GetOccurrenceParams{ScheduleID: acceptedTask.ID, ID: accepted.ID})
+	if err != nil || during.State != "private_accepted" || during.RunStatus == nil || *during.RunStatus != "accepted" || during.FinishedAt != nil || len(acceptedPeer.calls) != 1 {
+		t.Fatal("old worker touched an accepted protected run")
+	}
+	stopOld()
+	mu.Lock()
+	if protectedReads != 0 || len(seen) != 2 {
+		t.Errorf("old worker accessed protected Core state: %d protected reads", protectedReads)
+	}
+	mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	lease, err := Acquire(ctx, w.Store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("new worker could not take over: %v", err)
+	}
+	defer lease.Close()
+	w.Check = lease.Check
+	coreRun := corePeer.runs[*proof.RunID]
+	coreRun.Status = coreapi.RunStatusCompleted
+	coreRun.FinishedAt = new(now.Add(time.Second))
+	corePeer.runs[*proof.RunID] = coreRun
+	*now = now.Add(5 * time.Second)
+	tick(t, w, corePeer)
+	after, err := q.GetOccurrence(t.Context(), db.GetOccurrenceParams{ScheduleID: acceptedTask.ID, ID: accepted.ID})
+	afterProof, proofErr := q.ReadDispatchReceipt(t.Context(), accepted.ID)
+	if err != nil || proofErr != nil || after.State != "private_accepted" || after.RunStatus == nil || *after.RunStatus != "completed" || after.FinishedAt == nil || afterProof.RunID == nil || *afterProof.RunID != *proof.RunID || len(acceptedPeer.calls) != 2 || acceptedPeer.calls[1] != "/internal/v1/schedule-occurrences/status" || len(history(t, w, acceptedTask.ID)) != 1 {
+		t.Fatal("new worker did not recover the same accepted occurrence and pair through status only")
+	}
+
 }
