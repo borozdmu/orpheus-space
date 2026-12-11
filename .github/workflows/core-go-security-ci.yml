@@ -1,0 +1,42 @@
+# TEST ONLY: validate one Core commit on an ephemeral GitHub-hosted runner.
+name: Core Go security validation
+on:
+  push:
+    branches: [ops/core-go-security-ci-20261211]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: borozdmu/orpheus
+          ref: f5661dcd6105e5ee69ba445c1fef4965b842d07a
+          path: core
+          persist-credentials: false
+      - name: Require exact Core SHA and disposable hosted runner
+        working-directory: core
+        run: |
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          test "${GITHUB_ACTIONS:-}" = true
+          test "$(git rev-parse HEAD)" = f5661dcd6105e5ee69ba445c1fef4965b842d07a
+      - name: Run existing Core checks including security, PostgreSQL, and race
+        working-directory: core
+        run: make check
+      - name: Build and smoke-test production image
+        working-directory: core
+        run: make smoke
+      - name: Preserve the complete security scanner report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-go-security-govulncheck-report
+          path: core/govulncheck.json
+          retention-days: 1
+          if-no-files-found: warn
+      - name: Stop disposable test services
+        if: always()
+        working-directory: core
+        run: make stop
