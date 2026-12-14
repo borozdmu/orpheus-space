@@ -188,7 +188,7 @@ func TestClientOnlyGeneration(t *testing.T) {
 }
 
 func TestPrivateGatewaySpecificationsParse(t *testing.T) {
-	for _, name := range []string{"private-schedules.openapi.yaml", "private-viewer.openapi.yaml"} {
+	for _, name := range []string{"private-schedules.openapi.yaml", "private-viewer.openapi.yaml", "legacy-viewer.openapi.yaml"} {
 		t.Run(name, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("../..", "api", name))
 			if err != nil {

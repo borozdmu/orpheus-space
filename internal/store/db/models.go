@@ -29,6 +29,16 @@ type BrowserSession struct {
 	Email       *string   `json:"email"`
 }
 
+type LegacyScheduleViewerEnrollment struct {
+	BindingID           uuid.UUID  `json:"binding_id"`
+	ScheduleID          uuid.UUID  `json:"schedule_id"`
+	Workspace           string     `json:"workspace"`
+	AgentGeneration     string     `json:"agent_generation"`
+	RouteEvidenceDigest string     `json:"route_evidence_digest"`
+	RouteStateDigest    string     `json:"route_state_digest"`
+	RevokedAt           *time.Time `json:"revoked_at"`
+}
+
 type PrivateScheduleReceipt struct {
 	Operation       string    `json:"operation"`
 	Key             uuid.UUID `json:"key"`

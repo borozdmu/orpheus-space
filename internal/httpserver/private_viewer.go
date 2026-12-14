@@ -154,23 +154,27 @@ func decodeViewerSegment(raw string) ([]byte, bool) {
 	return data, err == nil && len(data) != 0 && base64.RawURLEncoding.EncodeToString(data) == raw
 }
 
-func parseViewerPermit(raw string, provider viewerProvider) (viewerPermit, bool) {
-	var out viewerPermit
+func parseSignedViewerClaims(raw, domain string, provider viewerProvider, out any) bool {
 	payload, signature, ok := strings.Cut(raw, ".")
 	claims, claimsOK := decodeViewerSegment(payload)
 	signatureBytes, signatureOK := decodeViewerSegment(signature)
-	if !ok || !claimsOK || !signatureOK || !ed25519.Verify(provider.key, append([]byte(viewerDomain), claims...), signatureBytes) ||
-		json.Unmarshal(claims, &out, json.RejectUnknownMembers(true)) != nil {
-		return out, false
-	}
-	if out.Schema != "space-private-viewer-read-permit.v1" || out.Action != "viewer_read" || out.ProviderEpoch != provider.epoch ||
-		!viewerFresh(out.ExpiresAtMs) || canonicalUUID(out.BindingID).Version() != 4 || canonicalUUID(out.OperationID).Version() != 4 ||
-		strings.TrimSpace(out.ViewerSubject) == "" || len(out.ViewerSubject) > 512 ||
-		!viewerHex(out.AccountEpoch) || !viewerHex(out.AudienceDigest) || !viewerHex(out.ViewerProofDigest) || !viewerHex(out.ProvenanceDigest) ||
-		!viewerHex(out.PromptDigest) || !viewerHex(out.OwnerDigest) || !viewerHex(out.CommitEvidenceDigest) {
-		return out, false
-	}
-	return out, true
+	return ok && claimsOK && signatureOK && len(provider.key) == ed25519.PublicKeySize &&
+		ed25519.Verify(provider.key, append([]byte(domain), claims...), signatureBytes) &&
+		json.Unmarshal(claims, out, json.RejectUnknownMembers(true)) == nil
+}
+
+func validViewerPermit(out viewerPermit, schema string, provider viewerProvider) bool {
+	return out.Schema == schema && out.Action == "viewer_read" && out.ProviderEpoch == provider.epoch &&
+		viewerFresh(out.ExpiresAtMs) && canonicalUUID(out.BindingID).Version() == 4 && canonicalUUID(out.OperationID).Version() == 4 &&
+		strings.TrimSpace(out.ViewerSubject) != "" && len(out.ViewerSubject) <= 512 &&
+		viewerHex(out.AccountEpoch) && viewerHex(out.AudienceDigest) && viewerHex(out.ViewerProofDigest) && viewerHex(out.ProvenanceDigest) &&
+		viewerHex(out.PromptDigest) && viewerHex(out.OwnerDigest) && viewerHex(out.CommitEvidenceDigest)
+}
+
+func parseViewerPermit(raw string, provider viewerProvider) (viewerPermit, bool) {
+	var out viewerPermit
+	ok := parseSignedViewerClaims(raw, viewerDomain, provider, &out) && validViewerPermit(out, "space-private-viewer-read-permit.v1", provider)
+	return out, ok
 }
 
 func (p viewerPermit) matches(current store.PrivateViewerObservation) bool {
@@ -181,15 +185,24 @@ func (p viewerPermit) matches(current store.PrivateViewerObservation) bool {
 
 type privateViewerHTTP struct {
 	storage *store.Store
+	legacy  *store.Store
 	epoch   string
 	peers   *PrivateViewerPeers
 }
 
 func PrivateViewerHandler(storage *store.Store, epoch string, peers *PrivateViewerPeers) http.Handler {
-	viewer := privateViewerHTTP{storage: storage, epoch: epoch, peers: peers}
+	return PrivateViewerHandlerWithLegacy(storage, nil, epoch, peers)
+}
+
+func PrivateViewerHandlerWithLegacy(storage, legacy *store.Store, epoch string, peers *PrivateViewerPeers) http.Handler {
+	viewer := privateViewerHTTP{storage: storage, legacy: legacy, epoch: epoch, peers: peers}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+viewerPath+"{id}/observe", viewer.serve(viewerObserver))
 	mux.HandleFunc("POST "+viewerPath+"{id}/read", viewer.serve(viewerReader))
+	if legacy != nil {
+		mux.HandleFunc("GET "+legacyViewerPath+"{id}/observe", viewer.scopedViewer(viewerObserver, viewer.observeLegacy))
+		mux.HandleFunc("POST "+legacyViewerPath+"{id}/read", viewer.scopedViewer(viewerReader, viewer.readLegacy))
+	}
 	return mux
 }
 
@@ -198,6 +211,16 @@ func viewerDenied() error {
 }
 
 func (v privateViewerHTTP) serve(purpose string) http.HandlerFunc {
+	return v.scopedViewer(purpose, func(w http.ResponseWriter, r *http.Request, peer viewerPeer, scope store.PrivateScope, id uuid.UUID) {
+		if purpose == viewerObserver {
+			v.observe(w, r, scope, id)
+			return
+		}
+		v.read(w, r, peer, scope, id)
+	})
+}
+
+func (v privateViewerHTTP) scopedViewer(purpose string, action func(http.ResponseWriter, *http.Request, viewerPeer, store.PrivateScope, uuid.UUID)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || !r.TLS.HandshakeComplete {
@@ -211,11 +234,7 @@ func (v privateViewerHTTP) serve(purpose string) http.HandlerFunc {
 			privateError(w, viewerDenied())
 			return
 		}
-		if purpose == viewerObserver {
-			v.observe(w, r, scope, id)
-			return
-		}
-		v.read(w, r, peer, scope, id)
+		action(w, r, peer, scope, id)
 	}
 }
 
