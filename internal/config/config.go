@@ -68,7 +68,7 @@ func LoadWorker() (Config, error) { return load(false) }
 func load(browser bool) (Config, error) {
 	c := Config{CoreURL: os.Getenv("ORPHEUS_BASE_URL"), CoreAPIKey: os.Getenv("ORPHEUS_API_KEY"), MigrationsDir: env("ORPHEUS_MIGRATIONS_DIR", "migrations"), DatabaseURL: os.Getenv("DATABASE_URL"), MaxRequestBytes: 1048576}
 	c.Auth = BrowserAuth{Mode: env("ORPHEUS_BROWSER_AUTH", "api_only"), PublicURL: os.Getenv("ORPHEUS_PUBLIC_URL")}
-	if browser {
+	if browser || os.Getenv("ORPHEUS_PRIVATE_EXECUTION_VERIFIED") == "true" {
 		c.RevisionEpoch = os.Getenv("ORPHEUS_SCHEDULE_REVISION_EPOCH")
 		if c.RevisionEpoch != "" {
 			epoch, err := uuid.Parse(c.RevisionEpoch)

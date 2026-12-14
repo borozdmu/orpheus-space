@@ -52,7 +52,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 	if err := w.work(ctx); err != nil {
 		return err
 	}
-	ids, err := db.New(w.Store.Pool).DueSchedules(ctx, new(w.now()))
+	ids, err := db.New(w.Store.Pool).DueSchedules(ctx, db.DueSchedulesParams{AllowPrivate: w.Store.PrivateExecution, Now: w.now()})
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 	return w.work(ctx)
 }
 func (w *Worker) work(ctx context.Context) error {
-	rows, err := db.New(w.Store.Pool).WorkOccurrences(ctx, new(w.now()))
+	rows, err := db.New(w.Store.Pool).WorkOccurrences(ctx, db.WorkOccurrencesParams{AllowPrivate: w.Store.PrivateExecution, Now: w.now()})
 	if err != nil {
 		return err
 	}
@@ -111,14 +111,21 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 		}
 	}
 	previousUncertainty := occ.Uncertain
-	occ, err = q.MarkAttempt(ctx, db.MarkAttemptParams{ID: occ.ID, UpdatedAt: w.now()})
+	occ, err = w.Store.MarkAttempt(ctx, occ, w.now())
 	if err != nil {
 		return err
+	}
+	if occ.State != "dispatching" {
+		return nil
 	}
 	if err = w.check(ctx); err != nil {
 		return err
 	}
-	accepted, err := w.Core.Dispatch(ctx, *occ.RequestPath, occ.RequestBody, occ.RequestKey)
+	dispatchCtx := ctx
+	if occ.PrivateRevision != nil {
+		dispatchCtx = core.SingleDispatchAttempt(ctx)
+	}
+	accepted, err := w.Core.Dispatch(dispatchCtx, *occ.RequestPath, occ.RequestBody, occ.RequestKey)
 	if err == nil {
 		return w.Store.Accept(ctx, occ, accepted.SessionID, accepted.RunID, w.now())
 	}

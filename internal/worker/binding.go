@@ -6,6 +6,7 @@ import (
 
 	"github.com/orpheus-agents/orpheus-space/internal/config"
 	"github.com/orpheus-agents/orpheus-space/internal/schedule"
+	"github.com/orpheus-agents/orpheus-space/internal/store"
 	"github.com/orpheus-agents/orpheus-space/internal/store/db"
 )
 
@@ -33,30 +34,47 @@ func selectBinding(cfg config.Config, row db.Schedule, services []string) (*conf
 
 // bindRequest adds the explicit, operator-configured source authority accepted
 // by a compatible core. Hook credentials remain in run-only services.
-func bindRequest(raw []byte, binding *config.ExecutionBinding, scope map[string]any, row db.Schedule, occ db.ScheduleOccurrence, now time.Time) ([]byte, error) {
-	if binding == nil {
+func bindRequest(raw []byte, binding *config.ExecutionBinding, scope map[string]any, row db.Schedule, occ db.ScheduleOccurrence, now time.Time, epoch string) ([]byte, error) {
+	if binding == nil && row.PrivateBinding == nil {
 		return raw, nil
 	}
-	subject := map[string]string{"namespace": binding.AuthorityNamespace, "id": row.ID.String()}
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
 	}
-	access, err := json.Marshal(map[string]any{
-		"invocation_id":          occ.ID,
-		"subject":                subject,
-		"scope_context":          scope,
-		"allowed_input_subjects": []map[string]string{subject},
-		"context_observed_at":    now.UTC(),
-	})
-	if err != nil {
-		return nil, err
+	if binding != nil {
+		subject := map[string]string{"namespace": binding.AuthorityNamespace, "id": row.ID.String()}
+		access, err := json.Marshal(map[string]any{
+			"invocation_id": occ.ID, "subject": subject, "scope_context": scope,
+			"allowed_input_subjects": []map[string]string{subject}, "context_observed_at": now.UTC(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		body["access_context"] = access
+		if len(binding.HookServices) > 0 {
+			hookServices, err := json.Marshal(binding.HookServices)
+			if err != nil {
+				return nil, err
+			}
+			body["services"] = hookServices
+		}
 	}
-	body["access_context"] = access
-	context, err := json.Marshal(map[string]any{
+	fields := map[string]any{
 		"schedule_id": row.ID, "occurrence_id": occ.ID,
 		"owner_email": row.OwnerEmail, "scheduled_at": occ.ScheduledAt,
-	})
+	}
+	if row.PrivateBinding != nil {
+		if epoch == "" {
+			return nil, schedule.Fail(503, "private_execution_unavailable", "Private execution is unavailable.")
+		}
+		fields["workspace"] = row.PrivateWorkspace
+		fields["agent"] = row.PrivateAgent
+		fields["binding_id"] = row.PrivateBinding
+		fields["schedule_revision"] = store.Revision(epoch, row.ID, row.EditRevision)
+		fields["version"] = "private-v1"
+	}
+	context, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}
@@ -65,12 +83,5 @@ func bindRequest(raw []byte, binding *config.ExecutionBinding, scope map[string]
 		return nil, err
 	}
 	body["env"] = env
-	if len(binding.HookServices) > 0 {
-		hookServices, err := json.Marshal(binding.HookServices)
-		if err != nil {
-			return nil, err
-		}
-		body["services"] = hookServices
-	}
 	return json.Marshal(body)
 }

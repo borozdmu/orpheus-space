@@ -240,18 +240,23 @@ func (s *Server) GetOccurrenceResult(ctx context.Context, r api.GetOccurrenceRes
 	if err != nil {
 		return nil, err
 	}
+	return occurrenceResult(ctx, s.Core, occ)
+}
+
+func occurrenceResult(ctx context.Context, reader CoreReader, occ schedule.Occurrence) (api.GetOccurrenceResult200JSONResponse, error) {
+	var empty api.GetOccurrenceResult200JSONResponse
 	if occ.RunID == nil || occ.SessionID == nil {
-		return nil, schedule.Fail(409, "run_not_started", "Run has not been accepted.")
+		return empty, schedule.Fail(409, "run_not_started", "Run has not been accepted.")
 	}
-	if s.Core == nil {
-		return nil, schedule.Fail(503, "core_unavailable", "Core is temporarily unavailable.")
+	if reader == nil {
+		return empty, schedule.Fail(503, "core_unavailable", "Core is temporarily unavailable.")
 	}
-	run, err := s.Core.Run(ctx, *occ.SessionID, *occ.RunID)
+	run, err := reader.Run(ctx, *occ.SessionID, *occ.RunID)
 	if err != nil {
 		if failure, ok := errors.AsType[*core.Failure](err); ok && failure.Status == 404 {
-			return nil, schedule.Fail(404, "run_result_not_found", "Run result is no longer available.")
+			return empty, schedule.Fail(404, "run_result_not_found", "Run result is no longer available.")
 		}
-		return nil, schedule.Fail(503, "core_unavailable", "Core is temporarily unavailable.")
+		return empty, schedule.Fail(503, "core_unavailable", "Core is temporarily unavailable.")
 	}
 	var message any
 	if run.FinalMessage != nil {

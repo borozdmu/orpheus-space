@@ -28,7 +28,14 @@ func summary(ctx context.Context, q *db.Queries, s *schedule.Schedule) error {
 	return nil
 }
 func (s *Store) Occurrence(ctx context.Context, sid, id uuid.UUID) (schedule.Occurrence, error) {
-	row, err := db.New(s.Pool).GetOccurrence(ctx, db.GetOccurrenceParams{ScheduleID: sid, ID: id})
+	q := db.New(s.Pool)
+	if _, err := q.GetSchedule(ctx, sid); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return schedule.Occurrence{}, schedule.Fail(404, "occurrence_not_found", "Occurrence not found.")
+		}
+		return schedule.Occurrence{}, err
+	}
+	row, err := q.GetOccurrence(ctx, db.GetOccurrenceParams{ScheduleID: sid, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return schedule.Occurrence{}, schedule.Fail(404, "occurrence_not_found", "Occurrence not found.")
 	}

@@ -25,11 +25,13 @@ import (
 )
 
 type Store struct {
-	Pool            *pgxpool.Pool
-	Now             func() time.Time
-	DefaultProfile  string
-	DefaultTemplate string
-	Catalog         Catalog
+	Pool             *pgxpool.Pool
+	Now              func() time.Time
+	DefaultProfile   string
+	DefaultTemplate  string
+	Catalog          Catalog
+	PrivateExecution bool
+	PrivateEpoch     string
 }
 
 func (s *Store) now() time.Time {

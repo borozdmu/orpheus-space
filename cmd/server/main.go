@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
@@ -155,7 +156,17 @@ func serve(ctx context.Context, cfg config.Config) error {
 	}
 	defer func() { _ = systemListener.Close() }()
 	servers := []*http.Server{{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}, {Handler: probes, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}}
-	failures := make(chan error, 2)
+	failures := make(chan error, 3)
+	if address := os.Getenv("ORPHEUS_PRIVATE_SCHEDULES_ADDRESS"); address != "" {
+		privatePool, privateListener, privateServer, err := openPrivate(ctx, cfg, storage, address, coreClient)
+		if err != nil {
+			return fail("private_schedules", "cannot open private schedule listener", err)
+		}
+		defer privatePool.Close()
+		defer func() { _ = privateListener.Close() }()
+		servers = append(servers, privateServer)
+		go func() { failures <- privateServer.ServeTLS(privateListener, "", "") }()
+	}
 	go func() { failures <- servers[0].Serve(apiListener) }()
 	go func() { failures <- servers[1].Serve(systemListener) }()
 	slog.Info("Space API started", "address", cfg.APIAddress, "auth_mode", cfg.Auth.Mode)
@@ -208,7 +219,16 @@ func runWorker(ctx context.Context, cfg config.Config) (result error) {
 	if err != nil {
 		return fail("core_client", "cannot initialize core client", err)
 	}
-	w := &worker.Worker{Store: &store.Store{Pool: pool}, Core: client, Build: worker.Builder(cfg), Poll: cfg.WorkerPoll}
+	storage := &store.Store{Pool: pool, PrivateExecution: privateExecutionEnabled(), PrivateEpoch: cfg.RevisionEpoch}
+	if storage.PrivateExecution {
+		if cfg.RevisionEpoch == "" {
+			return errors.New("private schedule execution requires a revision epoch")
+		}
+		if err = storage.CheckRole(ctx, "space_private_worker"); err != nil {
+			return fail("private_schedules", "database writer fence is not ready", err)
+		}
+	}
+	w := &worker.Worker{Store: storage, Core: client, Build: worker.Builder(cfg), Poll: cfg.WorkerPoll}
 	workerCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	listener, err := net.Listen("tcp", cfg.SystemAddress)
@@ -265,4 +285,59 @@ func runWorker(ctx context.Context, cfg config.Config) (result error) {
 		return fail("scheduler", "worker execution failed", err)
 	}
 	return nil
+}
+
+// This is an operator attestation, not a way to discover or change the Core
+// audience. Do not enable until Core read isolation and Provider/Box data
+// and delivery scope are verified for every admitted binding.
+func privateExecutionEnabled() bool {
+	return os.Getenv("ORPHEUS_PRIVATE_EXECUTION_VERIFIED") == "true"
+}
+
+func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, address string, coreClient httpserver.CoreReader) (*pgxpool.Pool, net.Listener, *http.Server, error) {
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if cfg.RevisionEpoch == "" {
+		return nil, nil, nil, errors.New("private schedules require a revision epoch")
+	}
+	if err := public.CheckRole(bounded, ""); err != nil {
+		return nil, nil, nil, err
+	}
+	dsn := os.Getenv("ORPHEUS_PRIVATE_SCHEDULES_DATABASE_URL")
+	if dsn == "" {
+		return nil, nil, nil, errors.New("private schedule database URL is required")
+	}
+	pc, err := config.DatabasePoolConfig(dsn)
+	if err != nil {
+		return nil, nil, nil, errors.New("invalid private schedule database configuration")
+	}
+	cert, err := tls.LoadX509KeyPair(os.Getenv("ORPHEUS_PRIVATE_SCHEDULES_CERT"), os.Getenv("ORPHEUS_PRIVATE_SCHEDULES_KEY"))
+	if err != nil {
+		return nil, nil, nil, errors.New("invalid private listener server key pair")
+	}
+	peers, err := httpserver.PrivateTLS(cert, os.Getenv("ORPHEUS_PRIVATE_GATEWAY_WORKSPACE_PINS"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(bounded, pc)
+	if err != nil {
+		return nil, nil, nil, errors.New("cannot initialize private schedule database pool")
+	}
+	private := *public
+	private.Pool, private.PrivateExecution = pool, privateExecutionEnabled()
+	if err := private.CheckRole(bounded, "space_private_api"); err != nil {
+		pool.Close()
+		return nil, nil, nil, err
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		pool.Close()
+		return nil, nil, nil, err
+	}
+	server := &http.Server{
+		Handler: httpserver.PrivateHandler(&private, cfg.RevisionEpoch, peers, coreClient), TLSConfig: peers.TLS,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second,
+		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384,
+	}
+	return pool, listener, server, nil
 }
