@@ -115,6 +115,14 @@ func serve(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	if os.Getenv("ORPHEUS_PRIVATE_SCHEDULES_ADDRESS") != "" || os.Getenv("ORPHEUS_PRIVATE_VIEWER_ADDRESS") != "" {
+		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+		ready := migrate.Ready(bounded, provider)
+		cancel()
+		if ready != nil {
+			return fail("migrations", "private listeners require all migrations before startup", ready)
+		}
+	}
 	var coreClient httpserver.CoreReader
 	if cfg.CoreURL != "" {
 		client, err := core.New(cfg.CoreURL, cfg.CoreAPIKey)
@@ -333,11 +341,22 @@ func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, ad
 	if err != nil {
 		return nil, nil, nil, errors.New("cannot initialize private schedule database pool")
 	}
+	requirements, err := httpserver.ParsePrivateRequirementsSigners(os.Getenv("ORPHEUS_PRIVATE_REQUIREMENTS_PROVIDERS"))
+	if err != nil {
+		pool.Close()
+		return nil, nil, nil, err
+	}
 	private := *public
 	private.Pool, private.PrivateExecution = pool, privateExecutionEnabled()
 	if err := private.CheckRole(bounded, "space_private_api"); err != nil {
 		pool.Close()
 		return nil, nil, nil, err
+	}
+	if len(requirements) > 0 {
+		if err := private.CheckPrivateRequirementsRole(bounded); err != nil {
+			pool.Close()
+			return nil, nil, nil, err
+		}
 	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -345,7 +364,7 @@ func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, ad
 		return nil, nil, nil, err
 	}
 	server := &http.Server{
-		Handler: httpserver.PrivateHandler(&private, cfg.RevisionEpoch, peers, coreClient), TLSConfig: peers.TLS,
+		Handler: httpserver.PrivateHandlerWithRequirements(&private, cfg.RevisionEpoch, peers, coreClient, requirements), TLSConfig: peers.TLS,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384,
 	}

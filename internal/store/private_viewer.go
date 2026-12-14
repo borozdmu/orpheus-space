@@ -56,6 +56,33 @@ func currentViewerEvidence(id, binding uuid.UUID, revision int64, receipt db.Get
 // schedule lock used by the private edit transaction. The caller authorizes any
 // release of the prompt before leaving this callback. It is not a history read.
 func (s *Store) InspectPrivateViewer(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch string, includeModel bool, inspect func(PrivateViewerObservation, PrivateViewerCard) error) error {
+	return s.withPrivateViewerCurrent(ctx, scope, id, epoch, func(q *db.Queries, row db.LockPrivateViewerScheduleRow, current PrivateViewerObservation) error {
+		card := PrivateViewerCard{Name: row.Name, Prompt: row.Prompt, Cron: row.Cron, Timezone: row.Timezone, Status: row.Status, NextRunAt: row.NextRunAt}
+		if includeModel {
+			model, err := q.GetPrivateViewerModel(ctx, db.GetPrivateViewerModelParams{ID: id, Binding: &scope.Binding, Workspace: &scope.Workspace, Agent: &scope.Agent})
+			if err != nil {
+				return err
+			}
+			card.Model = &model
+		}
+		return inspect(current, card)
+	})
+}
+
+func (s *Store) ObservePrivateRequirements(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch string) (PrivateRequirementsObservation, error) {
+	var out PrivateRequirementsObservation
+	err := s.withPrivateViewerCurrent(ctx, scope, id, epoch, func(q *db.Queries, row db.LockPrivateViewerScheduleRow, current PrivateViewerObservation) error {
+		token, err := q.GetPrivateRequirements(ctx, db.GetPrivateRequirementsParams{ID: id, Revision: row.EditRevision})
+		if err != nil {
+			return missing(err)
+		}
+		out = PrivateRequirementsObservation{Revision: current.Revision, CommitEvidenceDigest: current.CommitEvidenceDigest, RequirementsDigest: viewerDigest(token), OpaqueReceipt: token}
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) withPrivateViewerCurrent(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch string, inspect func(*db.Queries, db.LockPrivateViewerScheduleRow, PrivateViewerObservation) error) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -79,15 +106,7 @@ func (s *Store) InspectPrivateViewer(ctx context.Context, scope PrivateScope, id
 		ScheduleID: id, Revision: Revision(epoch, id, row.EditRevision), PromptDigest: viewerDigest(row.Prompt), OwnerDigest: viewerDigest(*row.OwnerEmail),
 		SpaceEpoch: epoch, CommitEvidenceDigest: currentViewerEvidence(id, scope.Binding, row.EditRevision, receipt),
 	}
-	card := PrivateViewerCard{Name: row.Name, Prompt: row.Prompt, Cron: row.Cron, Timezone: row.Timezone, Status: row.Status, NextRunAt: row.NextRunAt}
-	if includeModel {
-		model, err := q.GetPrivateViewerModel(ctx, db.GetPrivateViewerModelParams(selector))
-		if err != nil {
-			return err
-		}
-		card.Model = &model // A nil model still encodes as explicit null when requested.
-	}
-	if err := inspect(current, card); err != nil {
+	if err := inspect(q, row, current); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

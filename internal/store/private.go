@@ -110,6 +110,10 @@ func privateCard(ctx context.Context, q *db.Queries, r db.Schedule, epoch string
 }
 
 func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedule.Input, key uuid.UUID, epoch string) (schedule.Schedule, string, error) {
+	return s.CreatePrivateWithRequirements(ctx, scope, in, key, epoch, nil)
+}
+
+func (s *Store) CreatePrivateWithRequirements(ctx context.Context, scope PrivateScope, in schedule.Input, key uuid.UUID, epoch string, proof *PrivateRequirements) (schedule.Schedule, string, error) {
 	var empty schedule.Schedule
 	if !privateInputOK(in) {
 		return empty, "", schedule.Invalid("body")
@@ -133,7 +137,10 @@ func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedu
 		return empty, "", err
 	}
 	sum := sha256.Sum256(raw)
-	fingerprint := hex.EncodeToString(sum[:])
+	fingerprint := requirementsFingerprint(hex.EncodeToString(sum[:]), proof)
+	if err := validateRequirementsContent(in, proof); err != nil {
+		return empty, "", err
+	}
 	// Verify the immutable execution selection only on new creation. Never
 	// validate a replay against a changing catalog or return a historical card.
 	if r, e := lookupPrivate(ctx, db.New(s.Pool), scope, key, privateCreate); e == nil {
@@ -165,13 +172,19 @@ func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedu
 	}
 	r, err := q.CreatePrivateSchedule(ctx, db.CreatePrivateScheduleParams{
 		ID: id, Name: in.Name, Prompt: in.Prompt, Cron: in.Cron, Timezone: in.Timezone, Model: in.Model, OwnerEmail: in.OwnerEmail, Services: in.Services,
-		Now: now, Profile: in.Profile, Template: in.Template, Workspace: &scope.Workspace, Agent: &scope.Agent, Binding: &scope.Binding,
+		Now: now, Profile: in.Profile, Template: in.Template, Workspace: &scope.Workspace, Agent: &scope.Agent, Binding: &scope.Binding, WithRequirements: proof != nil,
 	})
 	if e, ok := errors.AsType[*pgconn.PgError](err); ok && e.Code == "23505" {
 		return empty, "", privateConflict()
 	}
 	if err != nil {
 		return empty, "", err
+	}
+	if err = writeRequirements(ctx, q, id, r.EditRevision, proof); err != nil {
+		return empty, "", err
+	}
+	if proof != nil && !requirementsFresh(proof) {
+		return empty, "", RequirementsDenied()
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return empty, "", err
@@ -198,11 +211,16 @@ func privateAlreadyApplied() error {
 }
 
 func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.UUID, patch []byte, epoch, revision string, key uuid.UUID) (schedule.Schedule, string, error) {
+	return s.UpdatePrivateWithRequirements(ctx, scope, id, patch, epoch, revision, key, nil)
+}
+
+func (s *Store) UpdatePrivateWithRequirements(ctx context.Context, scope PrivateScope, id uuid.UUID, patch []byte, epoch, revision string, key uuid.UUID, proof *PrivateRequirements) (schedule.Schedule, string, error) {
 	var empty schedule.Schedule
 	fingerprint, err := canonicalUpdate(id, epoch, revision, patch)
 	if err != nil {
 		return empty, "", err
 	}
+	fingerprint = requirementsFingerprint(fingerprint, proof)
 	var fields map[string]json.RawMessage
 	if err = json.Unmarshal(patch, &fields); err != nil || len(fields) == 0 {
 		return empty, "", schedule.Invalid("body")
@@ -224,6 +242,9 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	if err != nil {
 		return empty, "", missing(err)
 	}
+	if current.PrivateRequirementsRevision != nil && proof == nil {
+		return empty, "", requirementsNeeded()
+	}
 	r, err := lookupPrivate(ctx, q, scope, key, privateEdit)
 	if err == nil {
 		if r.ScheduleID != id || r.Fingerprint != fingerprint || r.EpochBinding != receiptEpochBinding(epoch) {
@@ -240,6 +261,9 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	if revision != Revision(epoch, id, current.EditRevision) {
 		return empty, "", schedule.Fail(412, "schedule_revision_mismatch", "Schedule revision no longer matches.")
 	}
+	if err := matchPriorRequirements(ctx, q, current, proof); err != nil {
+		return empty, "", err
+	}
 	now := s.now()
 	in, err := schedule.Patch(record(current).Input, patch)
 	if err != nil {
@@ -254,6 +278,9 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	}
 	if strings.ContainsRune(in.Prompt, 0) || strings.ContainsRune(in.Name, 0) {
 		return empty, "", schedule.Invalid("body")
+	}
+	if err := validateRequirementsContent(in, proof); err != nil {
+		return empty, "", err
 	}
 	if in.Status == "active" && !s.PrivateExecution {
 		return empty, "", privateUnavailable()
@@ -271,7 +298,7 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	}
 	updated, err := q.WritePrivateSchedule(ctx, db.WritePrivateScheduleParams{
 		ID: id, Name: in.Name, Prompt: in.Prompt, Cron: in.Cron, Timezone: in.Timezone, Status: in.Status, Model: in.Model,
-		UpdatedAt: now, NextRunAt: next, CronStartedAt: cronStart,
+		UpdatedAt: now, NextRunAt: next, CronStartedAt: cronStart, WithRequirements: proof != nil,
 	})
 	if err != nil {
 		return empty, "", err
@@ -286,9 +313,15 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	} else if err != nil {
 		return empty, "", err
 	}
+	if err := writeRequirements(ctx, q, id, updated.EditRevision, proof); err != nil {
+		return empty, "", err
+	}
 	out, applied, err := privateCard(ctx, q, updated, epoch)
 	if err != nil {
 		return empty, "", err
+	}
+	if proof != nil && !requirementsFresh(proof) {
+		return empty, "", RequirementsDenied()
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return empty, "", err

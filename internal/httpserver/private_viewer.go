@@ -189,6 +189,7 @@ func PrivateViewerHandler(storage *store.Store, epoch string, peers *PrivateView
 	viewer := privateViewerHTTP{storage: storage, epoch: epoch, peers: peers}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+viewerPath+"{id}/observe", viewer.serve(viewerObserver))
+	mux.HandleFunc("GET "+viewerPath+"{id}/requirements", viewer.serve(viewerObserver))
 	mux.HandleFunc("POST "+viewerPath+"{id}/read", viewer.serve(viewerReader))
 	return mux
 }
@@ -212,6 +213,10 @@ func (v privateViewerHTTP) serve(purpose string) http.HandlerFunc {
 			return
 		}
 		if purpose == viewerObserver {
+			if strings.HasSuffix(r.URL.Path, "/requirements") {
+				v.observeRequirements(w, r, scope, id)
+				return
+			}
 			v.observe(w, r, scope, id)
 			return
 		}
@@ -281,6 +286,19 @@ func (v privateViewerHTTP) read(w http.ResponseWriter, r *http.Request, peer vie
 	}
 	if !viewerFresh(props.ExpiresAtMs) {
 		privateError(w, viewerDenied())
+		return
+	}
+	privateJSON(w, http.StatusOK, out)
+}
+
+func (v privateViewerHTTP) observeRequirements(w http.ResponseWriter, r *http.Request, scope store.PrivateScope, id uuid.UUID) {
+	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		privateError(w, viewerDenied())
+		return
+	}
+	out, err := v.storage.ObservePrivateRequirements(r.Context(), scope, id, v.epoch)
+	if err != nil {
+		privateError(w, err)
 		return
 	}
 	privateJSON(w, http.StatusOK, out)

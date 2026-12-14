@@ -68,9 +68,10 @@ func (p *PrivatePeers) workspace(state tls.ConnectionState) string {
 const privatePath = "/internal/v1/private-schedules"
 
 type privateHTTP struct {
-	store *store.Store
-	core  CoreReader
-	epoch string
+	store        *store.Store
+	core         CoreReader
+	epoch        string
+	requirements PrivateRequirementsSigners
 }
 
 type privateRequest struct {
@@ -98,7 +99,11 @@ func canonicalUUID(raw string) uuid.UUID {
 // PrivateHandler must only be served on the dedicated encrypted listener. It
 // rechecks the TLS peer even if accidentally mounted by an HTTP caller.
 func PrivateHandler(storage *store.Store, epoch string, peers *PrivatePeers, core CoreReader) http.Handler {
-	p := privateHTTP{store: storage, epoch: epoch, core: core}
+	return PrivateHandlerWithRequirements(storage, epoch, peers, core, nil)
+}
+
+func PrivateHandlerWithRequirements(storage *store.Store, epoch string, peers *PrivatePeers, core CoreReader, requirements PrivateRequirementsSigners) http.Handler {
+	p := privateHTTP{store: storage, epoch: epoch, core: core, requirements: requirements}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+privatePath, p.list)
 	mux.HandleFunc("POST "+privatePath, p.route(p.create, true))
@@ -110,6 +115,10 @@ func PrivateHandler(storage *store.Store, epoch string, peers *PrivatePeers, cor
 	mux.HandleFunc("GET "+privatePath+"/{id}/occurrences", p.route(p.history, false))
 	mux.HandleFunc("GET "+privatePath+"/{id}/occurrences/{occurrence}", p.route(p.occurrence, false))
 	mux.HandleFunc("GET "+privatePath+"/{id}/occurrences/{occurrence}/result", p.route(p.result, false))
+	if len(requirements) > 0 {
+		mux.HandleFunc("POST "+privateRequirementsPath, p.route(p.protectedMutation, true))
+		mux.HandleFunc("PATCH "+privateRequirementsPath+"/{id}", p.route(p.protectedMutation, true))
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || !r.TLS.HandshakeComplete {
@@ -198,17 +207,24 @@ func privateBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 }
 
 func (p privateHTTP) create(w http.ResponseWriter, r *http.Request, a privateRequest) error {
+	if _, ok := p.requirements[a.scope.Workspace]; ok {
+		return store.RequirementsDenied()
+	}
 	body, err := privateBody(w, r)
 	if err != nil {
 		return err
 	}
+	return p.createPrivateBody(w, r, a, body, nil)
+}
+
+func (p privateHTTP) createPrivateBody(w http.ResponseWriter, r *http.Request, a privateRequest, body []byte, proof *store.PrivateRequirements) error {
 	defaults := schedule.Defaults()
 	defaults.Status = "paused"
 	in, err := schedule.Patch(defaults, body)
 	if err != nil {
 		return err
 	}
-	out, revision, err := p.store.CreatePrivate(r.Context(), a.scope, in, a.key, p.epoch)
+	out, revision, err := p.store.CreatePrivateWithRequirements(r.Context(), a.scope, in, a.key, p.epoch, proof)
 	return replyPrivateCard(w, http.StatusCreated, out, revision, err)
 }
 
