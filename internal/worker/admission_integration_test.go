@@ -324,25 +324,50 @@ func TestSignedOccurrencesTwoTenantsAndForgedReplay(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	const reconcileRoute = "/internal/v1/schedule-occurrences/reconcile"
+	assertFirst := func(phase, state string, reconciles int) {
+		t.Helper()
+		originalSlot, readErr := w.Store.Occurrence(t.Context(), first.ID, a.ID)
+		dispatchCalls, reconcileCalls := 0, 0
+		for _, call := range p1.calls {
+			switch call {
+			case "/internal/v1/schedule-occurrences/dispatch":
+				dispatchCalls++
+			case reconcileRoute:
+				reconcileCalls++
+			}
+		}
+		if readErr != nil || originalSlot.State != state || dispatchCalls != 1 || reconcileCalls != reconciles || len(f.requests) != 2 || len(p1.records) != 1 || len(p2.records) != 1 {
+			t.Fatalf("%s: original state=%q read_failed=%t tenant_dispatches=%d tenant_reconciles=%d core_creates=%d tenant_acceptances=%d/%d; want state=%s dispatches=1 reconciles=%d creates=2 acceptances=1/1",
+				phase, originalSlot.State, readErr != nil, dispatchCalls, reconcileCalls, len(f.requests), len(p1.records), len(p2.records), state, reconciles)
+		}
+	}
 	replace(foreign)
 	*now = now.Add(20 * time.Second)
 	tick(t, w, f)
-	if len(p1.calls) != 1 || history(t, w, first.ID)[0].State != "dispatching" {
-		t.Fatal("cross-schedule or cross-tenant receipt reached Core")
-	}
+	assertFirst("cross-tenant receipt rejected before Core", "dispatching", 0)
 	replace(original)
 
 	p1.forge, p1.replay = false, true
 	*now = now.Add(20 * time.Second)
 	tick(t, w, f)
-	if history(t, w, first.ID)[0].State != "dispatching" {
-		t.Fatal("stale signed challenge accepted")
-	}
+	assertFirst("stale signed challenge rejected", "dispatching", 1)
 	p1.replay = false
-	*now = now.Add(20 * time.Second)
+	// Reconciliation succeeds on the next cron boundary. The original slot
+	// becomes accepted while the newer slot is skipped because it is running.
+	*now = a.ScheduledAt.Add(time.Minute)
 	tick(t, w, f)
-	if history(t, w, first.ID)[0].State != "accepted" || len(f.requests) != 2 || len(p2.records) != 1 {
-		t.Fatal("reconcile duplicated or missed an accepted run")
+	assertFirst("fresh reconcile at next cron boundary", "accepted", 2)
+	for _, originalSlot := range []schedule.Occurrence{a, b} {
+		rows := history(t, w, originalSlot.ScheduleID)
+		if len(rows) != 2 {
+			t.Fatalf("cron boundary: expected original and one skipped slot, got %d", len(rows))
+		}
+		newer, older := rows[0], rows[1]
+		if older.ID != originalSlot.ID || older.State != "accepted" || newer.State != "skipped" || !newer.ScheduledAt.Equal(*now) || newer.ErrorCode == nil || *newer.ErrorCode != "previous_run_active" {
+			t.Fatalf("cron boundary: original_match=%t original_state=%s newer_state=%s newer_at_boundary=%t previous_run_active=%t",
+				older.ID == originalSlot.ID, older.State, newer.State, newer.ScheduledAt.Equal(*now), newer.ErrorCode != nil && *newer.ErrorCode == "previous_run_active")
+		}
 	}
 	row, err := db.New(w.Store.Pool).ReadDispatchReceipt(t.Context(), a.ID)
 	if err != nil || row.AcceptedResponse == nil || row.AcceptedMac == nil || strings.Contains(string(row.Intent), "@example.test") {
