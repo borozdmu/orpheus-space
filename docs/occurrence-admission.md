@@ -12,6 +12,8 @@ The optional `ORPHEUS_OCCURRENCE_PROVISIONING_FILE` is worker-only. It is an abs
 { "tenants": [ {
   "tenant_id", "key_id", "space_deployment_id", "dispatch_epoch",
   "socket_path", "intent_key_file", "request_key_file", "response_key_file",
+  "tls_server_name", "tls_client_name", "tls_ca_file", "tls_server_cert_file",
+  "tls_client_cert_file", "tls_client_key_file",
   "schedules": [ {
     "schedule_id", "owner_email", "owner_id", "owner_generation", "workspace_id",
     "instance_id", "runtime_agent_id", "generation_id", "policy_agent",
@@ -27,7 +29,9 @@ The registrar must establish Core's exact owner, workspace/runtime-agent instanc
 
 ## Transport and timestamps
 
-Only the three documented relative paths are allowed. The outer JSON, decoded intent JSON, and positive response must reject duplicates, unknown/missing fields, noncanonical UUIDs and timestamps. All Base64 is URL-safe without padding. Digests and MACs are 64 lowercase hex characters. All UTC timestamps use six fractional digits and a literal `Z`; the deadline is preparation time plus 60 seconds. Stable nonce and fresh per-call request ID are distinct RFC 4122 UUIDv4; each call also carries an independently generated 32-byte challenge encoded as lowercase hex. The decoded intent and positive response are limited to 4096 bytes each. Space uses at most 1 MiB of Core request bytes; Core also enforces its own body limit and a 2 MiB protocol ceiling.
+Only the documented relative routes are used. Before HTTP, Space dials only the configured Unix socket and authenticates a dedicated Core leaf with TLS 1.3, the exact `tls_server_name` (SNI), ALPN `http/1.1`, and the protected CA and exact server certificate files. Core independently pins the exact Space client leaf and verifies key possession. The CA is a dedicated self-signed signing CA; each leaf is signed directly by it and has exactly its configured lower-case DNS SAN and role-specific extended key usage. All three certificates and the client private key are single PEM blocks; use an independent PKCS#8 private key. The server and client names and all three public keys are unique across Space tenants and roles. Use distinct identities from Core→Box and other service ingress too. Registry, certificate, and HMAC files keep the owner-only permissions above. On Linux the TLS client key can also be root-owned mode `0440`, with the dedicated non-root worker primary GID and no extended POSIX ACL. Do not share that group with another service UID. Core checks the Space process UID on the accepted socket before TLS; Space authenticates Core by TLS rather than assuming a systemd-owned socket inode identifies Core. A new handshake runs before every request, including read-only requests, with no tickets, plaintext, proxy, redirect, or public Core fallback. Rotate pins on both ends while stopped and restart both with the matching replacement credentials. TLS rotation alone does not change the occurrence epoch or HMAC or create another attempt.
+
+ The outer JSON, decoded intent JSON, and positive response must reject duplicates, unknown/missing fields, noncanonical UUIDs and timestamps. All Base64 is URL-safe without padding. Digests and MACs are 64 lowercase hex characters. All UTC timestamps use six fractional digits and a literal `Z`; the deadline is preparation time plus 60 seconds. Stable nonce and fresh per-call request ID are distinct RFC 4122 UUIDv4; each call also carries an independently generated 32-byte challenge encoded as lowercase hex. The decoded intent and positive response are limited to 4096 bytes each. Space uses at most 1 MiB of Core request bytes; Core also enforces its own body limit and a 2 MiB protocol ceiling.
 
 The exact HMAC-SHA256 inputs (ASCII domain strings ending in LF, bytes untouched) are:
 
