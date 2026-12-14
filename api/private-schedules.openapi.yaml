@@ -322,4 +322,3 @@ components:
             $ref: '#/components/schemas/Receipt'
     Error:
       description: Request refused, conflicted, unavailable or outcome unknown. A transport or internal failure proves nothing about commit.
-EOF
