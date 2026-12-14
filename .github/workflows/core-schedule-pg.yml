@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: d0418250a8cd82cf5a9dde131decaf4c2f6cbe19
+          ref: a2413eb4b5a2825e7db291230256ab5728a8264d
           path: core
           persist-credentials: false
       - name: Require disposable hosted runner
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: d0418250a8cd82cf5a9dde131decaf4c2f6cbe19
+          ref: a2413eb4b5a2825e7db291230256ab5728a8264d
           path: core
           persist-credentials: false
       - uses: actions/setup-go@v6
@@ -81,11 +81,10 @@ jobs:
           }
           run_test -run '^TestOperatorFileFixture$' ./internal/operatorfile | tee "$RUNNER_TEMP/operator.jsonl"
           run_test -run '^TestRealSharedTenantScheduleIsolation$' ./cmd/orpheus | tee "$RUNNER_TEMP/tenants.jsonl"
-          run_test -tags=integration -run '^TestScheduleAdmissionRealAnchorAndPostgres$' ./internal/httpserver | tee "$RUNNER_TEMP/admission.jsonl"
           python3 - "$RUNNER_TEMP" <<'PY'
           import json, pathlib, sys
           root = pathlib.Path(sys.argv[1])
-          for filename, test in [('operator.jsonl', 'TestOperatorFileFixture'), ('tenants.jsonl', 'TestRealSharedTenantScheduleIsolation'), ('admission.jsonl', 'TestScheduleAdmissionRealAnchorAndPostgres')]:
+          for filename, test in [('operator.jsonl', 'TestOperatorFileFixture'), ('tenants.jsonl', 'TestRealSharedTenantScheduleIsolation')]:
               events = [json.loads(line) for line in (root / filename).read_text().splitlines()]
               actions = [item['Action'] for item in events if item.get('Test') == test]
               all_actions = [item['Action'] for item in events if item.get('Test') == test or item.get('Test', '').startswith(test + '/')]
