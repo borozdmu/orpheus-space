@@ -187,7 +187,7 @@ func PrivateHandlerWithReader(storage, reader *store.Store, epoch string, peers 
 			}
 			if r.Method == http.MethodGet && r.URL.Path == privatePath+"/receipt-reader-capabilities" {
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"schema":"space-private-receipt-reader.v1","writable":false}`)
+				_, _ = io.WriteString(w, `{"schema":"space-private-receipt-reader.v2","writable":false,"occurrence":"exact-v1"}`)
 				return
 			}
 			if r.Method == http.MethodPost && r.URL.Path == privatePath+"/create-receipt" {

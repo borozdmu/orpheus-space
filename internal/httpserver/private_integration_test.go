@@ -575,6 +575,14 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 		readerOccurrence.RequestKey == uuid.Nil || bytes.Contains(occurrenceBody, []byte("request_body")) {
 		t.Fatal("reader did not receive the exact prepared occurrence revision", readerCode, err)
 	}
+	_, editedAfterDispatch := assert("PATCH", path, `{"name":"changed after dispatch"}`, uuid.NewString(), activeRev, workspace, agent, binding, 200)
+	codeAfterEdit, afterEditOccurrence, _, err := callWith(reader, "GET", readerOccPath, "", "", "", workspace, agent, binding)
+	var afterEdit store.PrivateReceiptReaderOccurrence
+	if err != nil || codeAfterEdit != 200 || json.Unmarshal(afterEditOccurrence, &afterEdit) != nil || afterEdit.PrivateRevision == nil ||
+		*afterEdit.PrivateRevision != activeRev || *afterEdit.PrivateRevision == editedAfterDispatch {
+		t.Fatal("re-read lost the prepared revision after editing", codeAfterEdit, err)
+	}
+	activeRev = editedAfterDispatch
 
 	otherBinding := uuid.NewString()
 	otherCreateKey := uuid.NewString()
@@ -656,12 +664,9 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if _, err := provider.DownTo(t.Context(), 16); err == nil {
 		t.Fatal("rollback silently discarded the explicit model")
 	}
-	cleared, clearedRev := assert("PATCH", path, `{"model":null}`, uuid.NewString(), activeRev, workspace, agent, binding, 200)
+	cleared, _ := assert("PATCH", path, `{"model":null}`, uuid.NewString(), activeRev, workspace, agent, binding, 200)
 	if readTask(t, cleared).Model != nil {
 		t.Fatal("explicit null did not restore the profile default")
-	}
-	if clearedRev == "" || *readerOccurrence.PrivateRevision == clearedRev {
-		t.Fatal("prepared occurrence did not retain the pre-edit revision")
 	}
 	if _, err := provider.DownTo(t.Context(), 16); err != nil {
 		t.Fatal("model rollback after authorized clear failed", err)
