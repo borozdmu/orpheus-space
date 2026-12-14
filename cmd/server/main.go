@@ -348,6 +348,10 @@ func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, ad
 	}
 	private := *public
 	private.Pool, private.PrivateExecution = pool, privateExecutionEnabled()
+	if err := public.VerifySameDatabase(bounded, &private); err != nil {
+		pool.Close()
+		return nil, nil, nil, err
+	}
 	if err := private.CheckRole(bounded, "space_private_api"); err != nil {
 		pool.Close()
 		return nil, nil, nil, err
@@ -401,6 +405,10 @@ func openPrivateViewer(ctx context.Context, cfg config.Config, public *store.Sto
 		return nil, nil, nil, errors.New("cannot initialize private viewer database pool")
 	}
 	viewer := &store.Store{Pool: pool}
+	if err := public.VerifySameDatabase(bounded, viewer); err != nil {
+		pool.Close()
+		return nil, nil, nil, err
+	}
 	if err := viewer.CheckPrivateViewerRole(bounded); err != nil {
 		pool.Close()
 		return nil, nil, nil, err

@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"time"
 
@@ -94,6 +96,41 @@ func (s *Store) CheckPrivateRequirementsRole(ctx context.Context) error {
 	}
 	if !safe {
 		return errors.New("private requirements role does not meet the writer fence")
+	}
+	return nil
+}
+
+// VerifySameDatabase uses PostgreSQL's database-local advisory lock namespace
+// rather than comparing DSNs (which may contain unrelated secrets or aliases).
+// Holding both transactions forces distinct backend sessions even through a pool.
+func (s *Store) VerifySameDatabase(ctx context.Context, other *Store) error {
+	var raw [8]byte
+	_, _ = rand.Read(raw[:])
+	key := int64(binary.BigEndian.Uint64(raw[:]))
+	public, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = public.Rollback(context.Background()) }()
+	var publicSchema string
+	if err := public.QueryRow(ctx, "SELECT current_schema()").Scan(&publicSchema); err != nil {
+		return err
+	}
+	if _, err := public.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", key); err != nil {
+		return err
+	}
+	private, err := other.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = private.Rollback(context.Background()) }()
+	var privateSchema string
+	var acquired bool
+	if err := private.QueryRow(ctx, "SELECT current_schema(), pg_try_advisory_xact_lock($1)", key).Scan(&privateSchema, &acquired); err != nil {
+		return err
+	}
+	if acquired || privateSchema != publicSchema {
+		return errors.New("private and public connections must use the same PostgreSQL database and schema")
 	}
 	return nil
 }

@@ -46,6 +46,17 @@ func TestPrivateRequirementsCommitContinuity(t *testing.T) {
 	if err := view.CheckPrivateViewerRole(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	databaseOwner := &store.Store{Pool: admin}
+	if err := databaseOwner.VerifySameDatabase(t.Context(), &mgmt); err != nil {
+		t.Fatal("distinct runtime roles on the same schema", err)
+	}
+	if err := databaseOwner.VerifySameDatabase(t.Context(), &view); err != nil {
+		t.Fatal("viewer role on the same schema", err)
+	}
+	other := &store.Store{Pool: testutil.Database(t)}
+	if err := databaseOwner.VerifySameDatabase(t.Context(), other); err == nil {
+		t.Fatal("different schema accepted as the private database")
+	}
 	spaceEpoch, providerEpoch := uuid.NewString(), uuid.NewString()
 	scope := store.PrivateScope{Workspace: uuid.NewString(), Agent: "tested.agent.gen4", Binding: uuid.New()}
 	serverKey, serverCert := privateCert(t, x509.ExtKeyUsageServerAuth, 600)
