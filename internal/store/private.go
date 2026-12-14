@@ -46,7 +46,11 @@ func privateUnavailable() error {
 }
 
 func privateInputOK(in schedule.Input) bool {
-	return in.OwnerEmail != nil && in.Status == "paused" && in.SessionMode == "new" && in.Model == nil && !strings.ContainsRune(in.Prompt, 0) && !strings.ContainsRune(in.Name, 0)
+	return in.OwnerEmail != nil && in.Status == "paused" && in.SessionMode == "new" && !strings.ContainsRune(in.Prompt, 0) && !strings.ContainsRune(in.Name, 0)
+}
+
+func validPrivateModel(model *string) bool {
+	return model == nil || !strings.ContainsRune(*model, 0)
 }
 
 func lookupPrivate(ctx context.Context, q *db.Queries, scope PrivateScope, key uuid.UUID, op string) (db.PrivateScheduleReceipt, error) {
@@ -115,6 +119,9 @@ func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedu
 	if err != nil {
 		return empty, "", err
 	}
+	if !validPrivateModel(in.Model) {
+		return empty, "", schedule.Invalid("model")
+	}
 	if in.Profile == "" {
 		in.Profile = s.DefaultProfile
 	}
@@ -157,7 +164,7 @@ func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedu
 		return empty, "", err
 	}
 	r, err := q.CreatePrivateSchedule(ctx, db.CreatePrivateScheduleParams{
-		ID: id, Name: in.Name, Prompt: in.Prompt, Cron: in.Cron, Timezone: in.Timezone, OwnerEmail: in.OwnerEmail, Services: in.Services,
+		ID: id, Name: in.Name, Prompt: in.Prompt, Cron: in.Cron, Timezone: in.Timezone, Model: in.Model, OwnerEmail: in.OwnerEmail, Services: in.Services,
 		Now: now, Profile: in.Profile, Template: in.Template, Workspace: &scope.Workspace, Agent: &scope.Agent, Binding: &scope.Binding,
 	})
 	if e, ok := errors.AsType[*pgconn.PgError](err); ok && e.Code == "23505" {
@@ -202,7 +209,7 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	}
 	for name := range fields {
 		switch name {
-		case "name", "prompt", "cron", "timezone", "status":
+		case "name", "prompt", "cron", "timezone", "status", "model":
 		default:
 			return empty, "", schedule.Invalid(name)
 		}
@@ -242,6 +249,9 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	if err != nil {
 		return empty, "", err
 	}
+	if !validPrivateModel(in.Model) {
+		return empty, "", schedule.Invalid("model")
+	}
 	if strings.ContainsRune(in.Prompt, 0) || strings.ContainsRune(in.Name, 0) {
 		return empty, "", schedule.Invalid("body")
 	}
@@ -260,7 +270,7 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 		next, cronStart = &value, now
 	}
 	updated, err := q.WritePrivateSchedule(ctx, db.WritePrivateScheduleParams{
-		ID: id, Name: in.Name, Prompt: in.Prompt, Cron: in.Cron, Timezone: in.Timezone, Status: in.Status,
+		ID: id, Name: in.Name, Prompt: in.Prompt, Cron: in.Cron, Timezone: in.Timezone, Status: in.Status, Model: in.Model,
 		UpdatedAt: now, NextRunAt: next, CronStartedAt: cronStart,
 	})
 	if err != nil {

@@ -256,7 +256,7 @@ components:
         owner_email: {type: string, format: email}
         status: {const: paused}
         session_mode: {const: new}
-        model: {type: 'null'}
+        model: {type: [string, 'null'], minLength: 1}
         services: {type: array, items: {type: string}}
         profile: {type: string}
         template: {type: string}
@@ -270,6 +270,7 @@ components:
         cron: {type: string}
         timezone: {type: string}
         status: {type: string, enum: [active, paused]}
+        model: {type: [string, 'null'], minLength: 1}
     InventoryPage:
       type: object
       required: [items, next_cursor]

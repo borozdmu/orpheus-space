@@ -249,7 +249,7 @@ func TestPrivateViewerCurrentCommit(t *testing.T) {
 	if _, err := viewerDB.Exec(t.Context(), "UPDATE schedules SET id=id WHERE id=$1", task.ID); err == nil {
 		t.Fatal("viewer role unexpectedly rewrote protected row")
 	}
-	if _, err := provider.Down(t.Context()); err != nil {
+	if _, err := provider.DownTo(t.Context(), 15); err != nil {
 		t.Fatal(err)
 	}
 	assert(observer, "GET", path+"/observe", "", scope, 404)

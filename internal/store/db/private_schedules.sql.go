@@ -13,10 +13,10 @@ import (
 )
 
 const createPrivateSchedule = `-- name: CreatePrivateSchedule :one
-INSERT INTO schedules (id, sequence, name, prompt, cron, timezone, status, session_mode, owner_email, services,
+INSERT INTO schedules (id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, services,
                        created_at, updated_at, cron_started_at, profile, template, private_workspace, private_agent, private_binding) OVERRIDING SYSTEM VALUE
-VALUES ($1, nextval('private_schedule_sequence'), $2, $3, $4, $5, 'paused', 'new', $6, $7,
-        $8, $8, $8, $9, $10, $11, $12, $13) RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding
+VALUES ($1, nextval('private_schedule_sequence'), $2, $3, $4, $5, 'paused', $6, 'new', $7, $8,
+        $9, $9, $9, $10, $11, $12, $13, $14) RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding
 `
 
 type CreatePrivateScheduleParams struct {
@@ -25,6 +25,7 @@ type CreatePrivateScheduleParams struct {
 	Prompt     string     `json:"prompt"`
 	Cron       string     `json:"cron"`
 	Timezone   string     `json:"timezone"`
+	Model      *string    `json:"model"`
 	OwnerEmail *string    `json:"owner_email"`
 	Services   []string   `json:"services"`
 	Now        time.Time  `json:"now"`
@@ -42,6 +43,7 @@ func (q *Queries) CreatePrivateSchedule(ctx context.Context, arg CreatePrivateSc
 		arg.Prompt,
 		arg.Cron,
 		arg.Timezone,
+		arg.Model,
 		arg.OwnerEmail,
 		arg.Services,
 		arg.Now,
@@ -539,9 +541,9 @@ func (q *Queries) LockWorkerSchedule(ctx context.Context, arg LockWorkerSchedule
 }
 
 const writePrivateSchedule = `-- name: WritePrivateSchedule :one
-UPDATE schedules SET name = $1, prompt = $2, cron = $3, timezone = $4, status = $5,
-                     updated_at = $6, next_run_at = $7, cron_started_at = $8
-WHERE id = $9 AND private_binding IS NOT NULL AND deleted_at IS NULL RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding
+UPDATE schedules SET name = $1, prompt = $2, cron = $3, timezone = $4, status = $5, model = $6,
+                     updated_at = $7, next_run_at = $8, cron_started_at = $9
+WHERE id = $10 AND private_binding IS NOT NULL AND deleted_at IS NULL RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding
 `
 
 type WritePrivateScheduleParams struct {
@@ -550,6 +552,7 @@ type WritePrivateScheduleParams struct {
 	Cron          string     `json:"cron"`
 	Timezone      string     `json:"timezone"`
 	Status        string     `json:"status"`
+	Model         *string    `json:"model"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 	NextRunAt     *time.Time `json:"next_run_at"`
 	CronStartedAt time.Time  `json:"cron_started_at"`
@@ -563,6 +566,7 @@ func (q *Queries) WritePrivateSchedule(ctx context.Context, arg WritePrivateSche
 		arg.Cron,
 		arg.Timezone,
 		arg.Status,
+		arg.Model,
 		arg.UpdatedAt,
 		arg.NextRunAt,
 		arg.CronStartedAt,
