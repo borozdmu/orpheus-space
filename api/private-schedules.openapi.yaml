@@ -110,6 +110,19 @@ paths:
           $ref: '#/components/responses/Receipt'
         default:
           $ref: '#/components/responses/Error'
+    post:
+      operationId: verifyPrivateCreateReceipt
+      description: Read-only comparison against the normalized creation input. Unknown includes mismatch and is not permission to reissue.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Create'}
+      responses:
+        '200':
+          $ref: '#/components/responses/Receipt'
+        default:
+          $ref: '#/components/responses/Error'
   /internal/v1/private-schedules/{id}/edit-receipt:
     parameters:
       - $ref: '#/components/parameters/Id'

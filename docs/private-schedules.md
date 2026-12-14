@@ -15,8 +15,11 @@ Private schedules have an immutable `(workspace, agent generation, binding UUID,
 | `GET /{id}` | `200` native Schedule, `Schedule-Revision`; wrong binding, legacy ID or absent record: `404`. |
 | `PATCH /{id}` | `200` native Schedule, `Schedule-Revision`. Only `name`, `prompt`, `cron`, `timezone`, `status`, `model`; requires the opaque token in `If-Schedule-Revision`. Mismatch: `412`. `status:active` is an explicit gateway-authorized activation. |
 | `GET /create-receipt` | `200` with receipt for the exact create key and scope. |
+| `POST /create-receipt` | Read-only comparison of the submitted create body with the stored normalized input for the exact key and scope. Returns the same receipt format; mismatch and missing receipt both return `unknown`. |
 | `GET /{id}/edit-receipt` | `200` with receipt for the exact edit key, schedule and scope. |
 | `GET /{id}/occurrences[/{occurrence_id}[/result]]` | `200` scoped private history/status/result after a current authorization at the trusted gateway. |
+
+Receipt verification confirms the normalized input, not byte-for-byte JSON equality. The normalization is the same as creation, including default profile and template. An operator changing these defaults between creation and verification may cause a safe mismatch. The input is validated again using the current time; a request no longer valid then fails validation instead of confirming the receipt. The comparison never creates a schedule. As with the existing lookup, `unknown` is not proof of failure or permission to repeat a write. Older servers return `405` for this new method; clients must fail closed.
 
 The model override has the same semantics as ordinary Space: a nonempty string chooses that model in the existing execution profile, omission uses that profile default on create and preserves the current override on edit, and explicit `null` clears the override. The trusted gateway must authorize the selected model for the operator-owned agent profile; the string is not authority to change the profile, sandbox, data scope, or delivery. Space does not claim that its old Core catalog supplies an independent per-agent model entitlement.
 

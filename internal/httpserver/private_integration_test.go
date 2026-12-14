@@ -238,6 +238,48 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	if !bytes.Contains(body, []byte(initial)) || !bytes.Contains(body, []byte(row.ID.String())) || bytes.Contains(body, []byte("prompt")) {
 		t.Fatal(string(body))
 	}
+	verified, _ := assert("POST", "/create-receipt", primary, createKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(verified, []byte(`"status":"applied"`)) || !bytes.Contains(verified, []byte(row.ID.String())) || bytes.Contains(verified, []byte("prompt")) {
+		t.Fatal("same input was not confirmed", string(verified))
+	}
+	equivalent := strings.Replace(primary, "Private cron", "  Private cron  ", 1)
+	equivalent = strings.Replace(equivalent, "Owner@example.com", "owner@example.com", 1)
+	verified, _ = assert("POST", "/create-receipt", equivalent, createKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(verified, []byte(`"status":"applied"`)) {
+		t.Fatal("equivalent normalized input was not confirmed", string(verified))
+	}
+	inputDefaults := schedule.Defaults()
+	inputDefaults.Status = "paused"
+	verifiedInput, err := schedule.Patch(inputDefaults, []byte(primary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}
+	verificationStore := *storage
+	verificationStore.Now = func() time.Time { return now.Add(24 * time.Hour) }
+	if receipt, err := verificationStore.VerifyPrivateCreateReceipt(t.Context(), scope, uuid.MustParse(createKey), epoch, verifiedInput); err != nil || receipt == nil {
+		t.Fatal("time alone changed normalized input", receipt, err)
+	}
+	verificationStore.DefaultProfile = "changed-profile"
+	if receipt, err := verificationStore.VerifyPrivateCreateReceipt(t.Context(), scope, uuid.MustParse(createKey), epoch, verifiedInput); err != nil || receipt != nil {
+		t.Fatal("changed default profile must not confirm the prior input", receipt, err)
+	}
+	different := strings.Replace(primary, "Private cron", "Different cron", 1)
+	unknown, _ := assert("POST", "/create-receipt", different, createKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(unknown, []byte(`"status":"unknown"`)) || bytes.Contains(unknown, []byte(row.ID.String())) {
+		t.Fatal("different input must not match", string(unknown))
+	}
+	missingKey := uuid.NewString()
+	unknown, _ = assert("POST", "/create-receipt", primary, missingKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(unknown, []byte(`"status":"unknown"`)) {
+		t.Fatal("missing receipt must stay unknown", string(unknown))
+	}
+	assert("POST", "/create-receipt", primary, createKey, "", "workspace:b", agent, binding, 403)
+	// This endpoint must not create even when the key is unknown.
+	body, _ = assert("GET", "/create-receipt", "", missingKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(body, []byte(`"status":"unknown"`)) {
+		t.Fatal("verification created a receipt", string(body))
+	}
 	assert("GET", path, "", "", "", "workspace:b", agent, binding, 403)
 	assert("PATCH", path, `{"model":"forged-model"}`, uuid.NewString(), initial, "workspace:b", agent, binding, 403)
 	assert("GET", "/create-receipt", "", createKey, "", "workspace:b", agent, binding, 403)
@@ -289,6 +331,12 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	assert("POST", "", create(prompt), uuid.NewString(), "", workspace, agent, binding, 409)
 	if receiver, err := storage.LookupPrivateReceipt(t.Context(), store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}, uuid.Nil, uuid.MustParse(createKey), uuid.NewString()); receiver != nil || err != nil {
 		t.Fatal("epoch rotation did not hide old receipt", receiver, err)
+	}
+	if receiver, err := storage.VerifyPrivateCreateReceipt(t.Context(), scope, uuid.MustParse(createKey), uuid.NewString(), verifiedInput); receiver != nil || err != nil {
+		t.Fatal("epoch rotation did not hide verified receipt", receiver, err)
+	}
+	if receiver, err := storage.VerifyPrivateCreateReceipt(t.Context(), scope, uuid.MustParse(createKey), "", verifiedInput); receiver != nil || err != nil {
+		t.Fatal("missing epoch did not hide verified receipt", receiver, err)
 	}
 	admissionClosed := *storage
 	admissionClosed.PrivateExecution = false

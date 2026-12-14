@@ -92,6 +92,26 @@ func (s *Store) LookupPrivateReceipt(ctx context.Context, scope PrivateScope, id
 	return &PrivateReceipt{ScheduleID: r.ScheduleID, AppliedRevision: Revision(epoch, r.ScheduleID, r.AppliedRevision)}, nil
 }
 
+// VerifyPrivateCreateReceipt compares the submitted normalized input with the
+// immutable create receipt. Unknown and mismatch never authorize a retry.
+func (s *Store) VerifyPrivateCreateReceipt(ctx context.Context, scope PrivateScope, key uuid.UUID, epoch string, in schedule.Input) (*PrivateReceipt, error) {
+	_, fingerprint, err := s.privateCreateInput(in, s.now())
+	if err != nil {
+		return nil, err
+	}
+	r, err := lookupPrivate(ctx, db.New(s.Pool), scope, key, privateCreate)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.EpochBinding != receiptEpochBinding(epoch) || r.Fingerprint != fingerprint {
+		return nil, nil
+	}
+	return &PrivateReceipt{ScheduleID: r.ScheduleID, AppliedRevision: Revision(epoch, r.ScheduleID, r.AppliedRevision)}, nil
+}
+
 func (s *Store) GetPrivate(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch string) (schedule.Schedule, string, error) {
 	q := db.New(s.Pool)
 	r, err := q.GetPrivateSchedule(ctx, db.GetPrivateScheduleParams{ID: id, Binding: &scope.Binding, Workspace: &scope.Workspace, Agent: &scope.Agent})
@@ -109,18 +129,16 @@ func privateCard(ctx context.Context, q *db.Queries, r db.Schedule, epoch string
 	return card, Revision(epoch, r.ID, r.EditRevision), nil
 }
 
-func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedule.Input, key uuid.UUID, epoch string) (schedule.Schedule, string, error) {
-	var empty schedule.Schedule
+func (s *Store) privateCreateInput(in schedule.Input, now time.Time) (schedule.Input, string, error) {
 	if !privateInputOK(in) {
-		return empty, "", schedule.Invalid("body")
+		return in, "", schedule.Invalid("body")
 	}
-	now := s.now()
 	in, err := schedule.Normalize(in, now)
 	if err != nil {
-		return empty, "", err
+		return in, "", err
 	}
 	if !validPrivateModel(in.Model) {
-		return empty, "", schedule.Invalid("model")
+		return in, "", schedule.Invalid("model")
 	}
 	if in.Profile == "" {
 		in.Profile = s.DefaultProfile
@@ -130,10 +148,19 @@ func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedu
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
-		return empty, "", err
+		return in, "", err
 	}
 	sum := sha256.Sum256(raw)
-	fingerprint := hex.EncodeToString(sum[:])
+	return in, hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedule.Input, key uuid.UUID, epoch string) (schedule.Schedule, string, error) {
+	var empty schedule.Schedule
+	now := s.now()
+	in, fingerprint, err := s.privateCreateInput(in, now)
+	if err != nil {
+		return empty, "", err
+	}
 	// Verify the immutable execution selection only on new creation. Never
 	// validate a replay against a changing catalog or return a historical card.
 	if r, e := lookupPrivate(ctx, db.New(s.Pool), scope, key, privateCreate); e == nil {

@@ -103,6 +103,7 @@ func PrivateHandler(storage *store.Store, epoch string, peers *PrivatePeers, cor
 	mux.HandleFunc("GET "+privatePath, p.list)
 	mux.HandleFunc("POST "+privatePath, p.route(p.create, true))
 	mux.HandleFunc("GET "+privatePath+"/create-receipt", p.route(p.receipt, true))
+	mux.HandleFunc("POST "+privatePath+"/create-receipt", p.route(p.verifyCreateReceipt, true))
 	mux.HandleFunc("GET "+privatePath+"/{id}", p.route(p.read, false))
 	mux.HandleFunc("GET "+privatePath+"/{id}/metadata", p.route(p.metadata, false))
 	mux.HandleFunc("PATCH "+privatePath+"/{id}", p.route(p.edit, true))
@@ -246,6 +247,30 @@ func (p privateHTTP) receipt(w http.ResponseWriter, r *http.Request, a privateRe
 	if err != nil {
 		return err
 	}
+	return replyReceipt(w, out)
+}
+
+func (p privateHTTP) verifyCreateReceipt(w http.ResponseWriter, r *http.Request, a privateRequest) error {
+	body, err := privateBody(w, r)
+	if err != nil {
+		return err
+	}
+	defaults := schedule.Defaults()
+	defaults.Status = "paused"
+	in, err := schedule.Patch(defaults, body)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	out, err := p.store.VerifyPrivateCreateReceipt(ctx, a.scope, a.key, p.epoch, in)
+	if err != nil {
+		return err
+	}
+	return replyReceipt(w, out)
+}
+
+func replyReceipt(w http.ResponseWriter, out *store.PrivateReceipt) error {
 	result := struct {
 		Status          string     `json:"status"`
 		ScheduleID      *uuid.UUID `json:"schedule_id"`
