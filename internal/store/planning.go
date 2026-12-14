@@ -26,7 +26,7 @@ func (s *Store) Plan(ctx context.Context, id uuid.UUID, now time.Time) error {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	q := db.New(tx)
-	row, err := q.LockSchedule(ctx, id)
+	row, err := q.LockWorkerSchedule(ctx, db.LockWorkerScheduleParams{ID: id, AllowPrivate: s.PrivateExecution})
 	if err != nil {
 		return err
 	}
@@ -70,7 +70,13 @@ func (s *Store) Plan(ctx context.Context, id uuid.UUID, now time.Time) error {
 			reason = new("previous_run_active")
 		}
 	}
-	if _, err = q.InsertOccurrence(ctx, db.InsertOccurrenceParams{ID: uuid.New(), ScheduleID: id, ScheduledAt: latest, State: state, CreatedAt: now, CompletedAt: completed, RequestKey: uuid.New(), ErrorCode: reason}); err != nil {
+	input := db.InsertOccurrenceParams{ID: uuid.New(), ScheduleID: id, ScheduledAt: latest, State: state, CreatedAt: now, CompletedAt: completed, RequestKey: uuid.New(), ErrorCode: reason}
+	if row.PrivateBinding == nil {
+		_, err = q.InsertOccurrence(ctx, input)
+	} else {
+		_, err = q.InsertPrivateOccurrence(ctx, db.InsertPrivateOccurrenceParams(input))
+	}
+	if err != nil {
 		return err
 	}
 	if err = q.AdvanceSchedule(ctx, db.AdvanceScheduleParams{ID: id, NextRunAt: &next}); err != nil {
@@ -85,7 +91,7 @@ func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, b
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	q := db.New(tx)
-	row, err := q.LockSchedule(ctx, sid)
+	row, err := q.LockWorkerSchedule(ctx, db.LockWorkerScheduleParams{ID: sid, AllowPrivate: s.PrivateExecution})
 	if err != nil {
 		return db.ScheduleOccurrence{}, err
 	}
@@ -124,7 +130,11 @@ func (s *Store) Prepare(ctx context.Context, sid, id uuid.UUID, now time.Time, b
 		}
 		return occ, err
 	}
-	occ, err = q.PrepareOccurrence(ctx, db.PrepareOccurrenceParams{ID: id, RequestPath: &snapshot.Path, RequestBody: snapshot.Body, RequestKey: occ.RequestKey, Fingerprint: &snapshot.Fingerprint, Reusable: snapshot.Reusable, UpdatedAt: now})
+	var privateRevision *string
+	if row.PrivateBinding != nil {
+		privateRevision = new(Revision(s.PrivateEpoch, row.ID, row.EditRevision))
+	}
+	occ, err = q.PrepareOccurrence(ctx, db.PrepareOccurrenceParams{ID: id, RequestPath: &snapshot.Path, RequestBody: snapshot.Body, RequestKey: occ.RequestKey, Fingerprint: &snapshot.Fingerprint, Reusable: snapshot.Reusable, UpdatedAt: now, PrivateRevision: privateRevision})
 	if err != nil {
 		return occ, err
 	}
@@ -137,7 +147,7 @@ func (s *Store) Accept(ctx context.Context, occ db.ScheduleOccurrence, sid, rid 
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	q := db.New(tx)
-	if _, err = q.LockSchedule(ctx, occ.ScheduleID); err != nil {
+	if _, err = q.LockWorkerSchedule(ctx, db.LockWorkerScheduleParams{ID: occ.ScheduleID, AllowPrivate: s.PrivateExecution}); err != nil {
 		return err
 	}
 	if err = q.AcceptOccurrence(ctx, db.AcceptOccurrenceParams{ID: occ.ID, SessionID: &sid, RunID: &rid, ObservedAt: &now}); err != nil {
@@ -149,4 +159,52 @@ func (s *Store) Accept(ctx context.Context, occ db.ScheduleOccurrence, sid, rid 
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// MarkAttempt checks activation and the exact prepared revision while holding the
+// schedule lock. Once this transaction commits the outbound attempt is admitted;
+// a later pause or edit does not recall it or any already accepted Core run.
+func (s *Store) MarkAttempt(ctx context.Context, occ db.ScheduleOccurrence, now time.Time) (db.ScheduleOccurrence, error) {
+	q := db.New(s.Pool)
+	if occ.PrivateRevision == nil {
+		return q.MarkAttempt(ctx, db.MarkAttemptParams{ID: occ.ID, UpdatedAt: now})
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return occ, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	q = db.New(tx)
+	row, err := q.LockWorkerSchedule(ctx, db.LockWorkerScheduleParams{ID: occ.ScheduleID, AllowPrivate: s.PrivateExecution})
+	if err != nil {
+		return occ, err
+	}
+	stale := row.PrivateBinding == nil || row.Status != "active" || row.DeletedAt != nil || s.PrivateEpoch == "" || Revision(s.PrivateEpoch, row.ID, row.EditRevision) != *occ.PrivateRevision
+	if occ.Uncertain {
+		// No authoritative Core absence proof exists on this code path.
+		// Keep the occurrence nonterminal, blocking all later slots. Park
+		// it without sending again until operator reconciliation.
+		code := "private_dispatch_outcome_unknown"
+		if stale {
+			code = "private_revision_changed_outcome_unknown"
+		}
+		parked := time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
+		if err = q.RetryOccurrence(ctx, db.RetryOccurrenceParams{ID: occ.ID, ErrorCode: &code, Uncertain: true, NextAttemptAt: &parked, UpdatedAt: now}); err != nil {
+			return occ, err
+		}
+		return db.ScheduleOccurrence{}, tx.Commit(ctx)
+	}
+	if stale {
+		code := "private_revision_changed"
+		if err := q.FinishDispatch(ctx, db.FinishDispatchParams{ID: occ.ID, State: "failed", ErrorCode: &code, CompletedAt: &now}); err != nil {
+			return occ, err
+		}
+		occ.State = "failed"
+		return occ, tx.Commit(ctx)
+	}
+	occ, err = q.MarkAttempt(ctx, db.MarkAttemptParams{ID: occ.ID, UpdatedAt: now})
+	if err != nil {
+		return occ, err
+	}
+	return occ, tx.Commit(ctx)
 }

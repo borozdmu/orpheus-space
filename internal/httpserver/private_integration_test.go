@@ -1,0 +1,555 @@
+//go:build integration
+
+package httpserver
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/orpheus-agents/orpheus-space/internal/access"
+	"github.com/orpheus-agents/orpheus-space/internal/config"
+	"github.com/orpheus-agents/orpheus-space/internal/core"
+	"github.com/orpheus-agents/orpheus-space/internal/migrate"
+	"github.com/orpheus-agents/orpheus-space/internal/schedule"
+	"github.com/orpheus-agents/orpheus-space/internal/store"
+	"github.com/orpheus-agents/orpheus-space/internal/testutil"
+	"github.com/orpheus-agents/orpheus-space/internal/worker"
+	coreapi "github.com/orpheus-agents/orpheus/client"
+)
+
+func privateCert(t *testing.T, usage x509.ExtKeyUsage, serial int64) (tls.Certificate, *x509.Certificate) {
+	t.Helper()
+	pk, sk, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
+	raw, err := x509.CreateCertificate(rand.Reader, &base, &base, pk, sk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{raw}, PrivateKey: sk, Leaf: cert}, cert
+}
+
+func privateRole(t *testing.T, admin *pgxpool.Pool, name string, grants map[string]string) *pgxpool.Pool {
+	t.Helper()
+	var schema string
+	if err := admin.QueryRow(t.Context(), "SELECT current_schema()").Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	role, namespace := pgx.Identifier{name}.Sanitize(), pgx.Identifier{schema}.Sanitize()
+	if _, err := admin.Exec(t.Context(), "CREATE ROLE "+role+" LOGIN PASSWORD 'local-private-fixture'"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP OWNED BY "+role+"; DROP ROLE "+role); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := admin.Exec(t.Context(), "GRANT USAGE ON SCHEMA "+namespace+" TO "+role+"; GRANT USAGE ON ALL SEQUENCES IN SCHEMA "+namespace+" TO "+role); err != nil {
+		t.Fatal(err)
+	}
+	for table, permission := range grants {
+		qualified := pgx.Identifier{schema, table}.Sanitize()
+		if _, err := admin.Exec(t.Context(), "GRANT "+permission+" ON "+qualified+" TO "+role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := admin.Config()
+	cfg.ConnConfig.User, cfg.ConnConfig.Password = name, "local-private-fixture"
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+type privateFixtureReader struct{ testutil.Catalog }
+
+func (privateFixtureReader) Run(context.Context, uuid.UUID, uuid.UUID) (coreapi.Run, error) {
+	return coreapi.Run{Status: "completed"}, nil
+}
+
+func TestPrivateGatewayRollout(t *testing.T) {
+	public, s, login := accessFixture(t)
+	epoch := uuid.NewString()
+	s.Config.RevisionEpoch = epoch
+	public, err := Handler(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := s.Store.Pool
+	apiDB := privateRole(t, admin, "space_private_api", map[string]string{"schedules": "SELECT, INSERT, UPDATE", "schedule_occurrences": "SELECT, UPDATE", "private_schedule_receipts": "SELECT, INSERT"})
+	legacyDB := privateRole(t, admin, "space_test_legacy_"+strings.ReplaceAll(uuid.NewString(), "-", ""), map[string]string{"schedules": "SELECT, INSERT, UPDATE, DELETE", "schedule_occurrences": "SELECT, INSERT, UPDATE, DELETE"})
+	workerDB := privateRole(t, admin, "space_private_worker", map[string]string{"schedules": "SELECT, UPDATE", "schedule_occurrences": "SELECT, INSERT, UPDATE"})
+	now := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+	var clock atomic.Pointer[time.Time]
+	clock.Store(&now)
+	storage := &store.Store{Pool: apiDB, Catalog: s.Store.Catalog, DefaultProfile: "default", DefaultTemplate: "sandbox", Now: func() time.Time { return *clock.Load() }, PrivateExecution: true}
+	if err := storage.CheckRole(t.Context(), "space_private_api"); err != nil {
+		t.Fatal(err)
+	}
+	legacy := &store.Store{Pool: legacyDB, Catalog: s.Store.Catalog, DefaultProfile: "default", DefaultTemplate: "sandbox", Now: storage.Now}
+	if err := legacy.CheckRole(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.CheckRole(t.Context(), ""); err == nil {
+		t.Fatal("privileged DB session accepted as fenced legacy role")
+	}
+	wrk := &store.Store{Pool: workerDB, PrivateExecution: true, PrivateEpoch: epoch}
+	if err := wrk.CheckRole(t.Context(), "space_private_worker"); err != nil {
+		t.Fatal(err)
+	}
+	serverKey, serverCert := privateCert(t, x509.ExtKeyUsageServerAuth, 1)
+	gatewayKey, gatewayCert := privateCert(t, x509.ExtKeyUsageClientAuth, 2)
+	foreignKey, _ := privateCert(t, x509.ExtKeyUsageClientAuth, 3)
+	otherKey, otherCert := privateCert(t, x509.ExtKeyUsageClientAuth, 4)
+	otherPin := sha256.Sum256(otherCert.RawSubjectPublicKeyInfo)
+	pin := sha256.Sum256(gatewayCert.RawSubjectPublicKeyInfo)
+	tlsServer, err := PrivateTLS(serverKey, `{"`+hex.EncodeToString(pin[:])+`":"workspace:a","`+hex.EncodeToString(otherPin[:])+`":"workspace:b"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := PrivateHandler(storage, epoch, tlsServer, privateFixtureReader{})
+	server := httptest.NewUnstartedServer(private)
+	server.TLS = tlsServer.TLS
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(serverCert)
+	client := func(key tls.Certificate, version uint16) *http.Client {
+		tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: version, MaxVersion: version, Certificates: []tls.Certificate{key}}}
+		t.Cleanup(tr.CloseIdleConnections)
+		return &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	}
+	gateway := client(gatewayKey, tls.VersionTLS13)
+	otherGateway := client(otherKey, tls.VersionTLS13)
+	for _, refused := range []*http.Client{client(foreignKey, tls.VersionTLS13), client(gatewayKey, tls.VersionTLS12)} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+privatePath, bytes.NewBufferString("must not be handled"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, err := refused.Do(req); err == nil {
+			_ = r.Body.Close()
+			t.Fatalf("TLS rejected peer unexpectedly received HTTP %d", r.StatusCode)
+		}
+	}
+	binding, createKey := uuid.NewString(), uuid.NewString()
+	workspace, agent := "workspace:a", "agent:a.gen3"
+	callWith := func(gateway *http.Client, method, suffix, body, key, revision, ws, ak, bind string) (int, []byte, string, error) {
+		req, err := http.NewRequestWithContext(t.Context(), method, server.URL+privatePath+suffix, strings.NewReader(body))
+		if err != nil {
+			return 0, nil, "", err
+		}
+		for k, v := range map[string]string{"Content-Type": "application/json", "Schedule-Workspace": ws, "Schedule-Agent": ak, "Schedule-Binding": bind, "Idempotency-Key": key, "If-Schedule-Revision": revision} {
+			if v != "" {
+				req.Header.Set(k, v)
+			}
+		}
+		r, err := gateway.Do(req)
+		if err != nil {
+			return 0, nil, "", err
+		}
+		defer func() { _ = r.Body.Close() }()
+		out, err := io.ReadAll(r.Body)
+		return r.StatusCode, out, r.Header.Get("Schedule-Revision"), err
+	}
+	call := func(method, suffix, body, key, revision, ws, ak, bind string) (int, []byte, string, error) {
+		return callWith(gateway, method, suffix, body, key, revision, ws, ak, bind)
+	}
+	assert := func(method, suffix, body, key, revision, ws, ak, bind string, status int) ([]byte, string) {
+		t.Helper()
+		code, out, rev, err := call(method, suffix, body, key, revision, ws, ak, bind)
+		if err != nil || code != status {
+			t.Fatalf("%s %s got %d: %s (%v); want %d", method, suffix, code, out, err, status)
+		}
+		return out, rev
+	}
+	plain := httptest.NewRecorder()
+	private.ServeHTTP(plain, httptest.NewRequest(http.MethodPost, privatePath, strings.NewReader("broken")))
+	if plain.Code != 401 {
+		t.Fatal("private mux accepted unencrypted HTTP", plain.Code)
+	}
+	bearer := map[string]string{"Authorization": "Bearer key"}
+	request(t, public, "POST", privatePath, "{}", bearer, 404)
+	in := schedule.Input{Name: "Public before private", Prompt: "public", Cron: "* * * * *", Timezone: "UTC", Status: "active", SessionMode: "new"}
+	legacyTask, err := legacy.Create(t.Context(), access.Principal{ManageAll: true}, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Store.List(t.Context(), store.Filter{}, 1, "")
+	if err != nil || before.NextCursor != nil {
+		t.Fatal(before, err)
+	}
+	prompt := "  Привет, 世界 🌊\n" + strings.Repeat("é", 12000) + "\n"
+	create := func(prompt string) string {
+		b, err := json.Marshal(schedule.Input{Name: "Private cron", Prompt: prompt, Cron: "* * * * *", Timezone: "UTC", Status: "paused", SessionMode: "new", OwnerEmail: new("Owner@example.com"), Services: []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	assert("POST", "", strings.Replace(create("PLACEHOLDER"), "PLACEHOLDER", `\ud800`, 1), createKey, "", workspace, agent, binding, 422)
+	assert("POST", "", strings.Replace(create("bad"), `"name":`, `"actor":"model", "name":`, 1), createKey, "", workspace, agent, binding, 422)
+	body, initial := assert("POST", "", create(prompt), createKey, "", workspace, agent, binding, 201)
+	row := readTask(t, body)
+	if row.Prompt != prompt || row.URL != nil || row.Status != "paused" || row.NextRunAt != nil || row.OwnerEmail == nil || *row.OwnerEmail != "owner@example.com" || initial == "" {
+		t.Fatal("invalid private create", row.ID, initial)
+	}
+	path := "/" + row.ID.String()
+	body, replay := assert("POST", "", create(prompt), createKey, "", workspace, agent, binding, 201)
+	if readTask(t, body).ID != row.ID || replay != initial {
+		t.Fatal("incorrect create replay")
+	}
+	body, _ = assert("GET", "/create-receipt", "", createKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(body, []byte(initial)) || !bytes.Contains(body, []byte(row.ID.String())) || bytes.Contains(body, []byte("prompt")) {
+		t.Fatal(string(body))
+	}
+	assert("GET", path, "", "", "", "workspace:b", agent, binding, 403)
+	assert("PATCH", path, `{"name":"foreign"}`, uuid.NewString(), initial, "workspace:b", agent, binding, 403)
+	assert("GET", "/create-receipt", "", createKey, "", "workspace:b", agent, binding, 403)
+	for _, pair := range [][2]string{{workspace, "agent:a.gen4"}} {
+		assert("GET", path, "", "", "", pair[0], pair[1], binding, 404)
+		assert("PATCH", path, `{"name":"foreign"}`, uuid.NewString(), initial, pair[0], pair[1], binding, 404)
+		unknown, _ := assert("GET", "/create-receipt", "", createKey, "", pair[0], pair[1], binding, 200)
+		if !strings.Contains(string(unknown), `"status":"unknown"`) {
+			t.Fatal(string(unknown))
+		}
+	}
+	assert("GET", path, "", "", "", workspace, agent, uuid.NewString(), 404)
+	// Two gateway-authorized editors share the binding, not the creator email.
+	// Space does not accept a human actor claim, nor may an edit transfer ownership.
+	assert("PATCH", path, `{"owner_email":"new@example.com"}`, uuid.NewString(), initial, workspace, agent, binding, 422)
+	keys := [2]string{uuid.NewString(), uuid.NewString()}
+	var wg sync.WaitGroup
+	var codes [2]int
+	var e [2]error
+	for i, key := range keys {
+		wg.Go(func() {
+			codes[i], _, _, e[i] = call("PATCH", path, `{"name":"edited"}`, key, initial, workspace, agent, binding)
+		})
+	}
+	wg.Wait()
+	if e[0] != nil || e[1] != nil || codes[0]+codes[1] != 200+412 || codes[0] == codes[1] {
+		t.Fatal("CAS", codes, e)
+	}
+	winner := 0
+	if codes[1] == 200 {
+		winner = 1
+	}
+	body, editRev := assert("GET", path, "", "", "", workspace, agent, binding, 200)
+	if readTask(t, body).Prompt != prompt || readTask(t, body).Name != "edited" {
+		t.Fatal("edit lost text")
+	}
+	body, _ = assert("GET", path+"/edit-receipt", "", keys[winner], "", workspace, agent, binding, 200)
+	if !bytes.Contains(body, []byte(editRev)) || bytes.Contains(body, []byte("prompt")) {
+		t.Fatal(string(body))
+	}
+	body, _ = assert("GET", path+"/edit-receipt", "", keys[1-winner], "", workspace, agent, binding, 200)
+	if !bytes.Contains(body, []byte(`"status":"unknown"`)) {
+		t.Fatal(string(body))
+	}
+	assert("POST", "", create(prompt), createKey, "", workspace, agent, binding, 409)
+	assert("POST", "", create(prompt), uuid.NewString(), "", workspace, agent, binding, 409)
+	if receiver, err := storage.LookupPrivateReceipt(t.Context(), store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}, uuid.Nil, uuid.MustParse(createKey), uuid.NewString()); receiver != nil || err != nil {
+		t.Fatal("epoch rotation did not hide old receipt", receiver, err)
+	}
+	admissionClosed := *storage
+	admissionClosed.PrivateExecution = false
+	if _, _, err := admissionClosed.UpdatePrivate(t.Context(), store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}, row.ID, []byte(`{"status":"active"}`), epoch, editRev, uuid.New()); err == nil {
+		t.Fatal("inactive deployment accepted activation")
+	}
+	_, activeRev := assert("PATCH", path, `{"status":"active"}`, uuid.NewString(), editRev, workspace, agent, binding, 200)
+	at := now.Add(time.Minute)
+	clock.Store(&at)
+	// The v0.10.2 due-schedule query is deliberately unmodified/unfiltered.
+	// The old DB role must see and advance an ordinary due schedule and must
+	// neither see nor modify the private schedule even by a known UUID.
+	rows, err := legacyDB.Query(t.Context(), `SELECT id FROM schedules WHERE status='active' AND deleted_at IS NULL AND next_run_at <= $1
+AND NOT EXISTS (SELECT 1 FROM schedule_occurrences o WHERE o.schedule_id=schedules.id AND o.completed_at IS NULL AND (o.state != 'accepted' OR o.sync_error_code IS NOT NULL))
+ORDER BY next_run_at,id LIMIT 100`, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil || len(ids) != 1 || ids[0] != legacyTask.ID {
+		t.Fatal("old worker due query", ids, err)
+	}
+	for _, query := range []string{"UPDATE schedules SET prompt='unsafe' WHERE id=$1", "DELETE FROM schedules WHERE id=$1"} {
+		tag, err := legacyDB.Exec(t.Context(), query, row.ID)
+		if err != nil || tag.RowsAffected() != 0 {
+			t.Fatal("legacy SQL writer reached private row", tag, err)
+		}
+	}
+	if err := legacy.Plan(t.Context(), legacyTask.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := wrk.Plan(t.Context(), row.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	var occurrenceID uuid.UUID
+	if err := workerDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE schedule_id=$1", row.ID).Scan(&occurrenceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacyDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(new(uuid.UUID)); err != pgx.ErrNoRows {
+		t.Fatal("rollback reader reached private occurrence", err)
+	}
+	for _, headers := range []map[string]string{bearer, login(new("owner@example.com")), login(new("other@example.com")), login(new("admin@example.com"))} {
+		apiPath := "/api/v1/schedules" + path
+		occ := apiPath + "/occurrences/" + occurrenceID.String()
+		for _, denied := range []string{apiPath, apiPath + "/occurrences", occ, occ + "/result", "/api/v2/schedules" + path} {
+			request(t, public, "GET", denied, "", headers, 404)
+		}
+		request(t, public, "PATCH", apiPath, `{"name":"wrong"}`, headers, 404)
+		request(t, public, "POST", apiPath+"/reset-session", "", headers, 404)
+		request(t, public, "DELETE", apiPath, "", headers, 404)
+		conditional := map[string]string{"If-Schedule-Revision": activeRev, "Idempotency-Key": createKey}
+		for k, v := range headers {
+			conditional[k] = v
+		}
+		request(t, public, "PATCH", "/api/v2/schedules"+path, `{"name":"wrong"}`, conditional, 404)
+		unknown := request(t, public, "GET", "/api/v2/schedules"+path+"/edit-receipt", "", conditional, 200)
+		if !strings.Contains(unknown.Body.String(), `"status":"unknown"`) {
+			t.Fatal(unknown.Body.String())
+		}
+		request(t, public, "GET", "/api/v1/schedules/"+legacyTask.ID.String(), "", headers, 200)
+	}
+	after, err := s.Store.List(t.Context(), store.Filter{}, 1, "")
+	if err != nil || len(after.Items) != 1 || after.Items[0].ID != legacyTask.ID || after.NextCursor != nil {
+		t.Fatal("private row affected public page", after, err)
+	}
+	testPrivateDispatch(t, wrk, row.ID, occurrenceID, binding, activeRev, epoch, at, prompt)
+
+	otherBinding := uuid.NewString()
+	otherCreateKey := uuid.NewString()
+	code, otherBody, otherRev, err := callWith(otherGateway, "POST", "", create("Other workspace text"), otherCreateKey, "", "workspace:b", agent, otherBinding)
+	if err != nil || code != 201 {
+		t.Fatal(code, string(otherBody), err)
+	}
+	other := readTask(t, otherBody)
+	otherPath := "/" + other.ID.String()
+	assert("GET", otherPath, "", "", "", "workspace:b", agent, otherBinding, 403)
+	code, _, _, err = callWith(otherGateway, "GET", path, "", "", "", workspace, agent, binding)
+	if code != 403 || err != nil {
+		t.Fatal("second authorized key could reach first tenant", code, err)
+	}
+	code, body, _, err = callWith(otherGateway, "GET", otherPath, "", "", "", "workspace:b", agent, otherBinding)
+	if code != 200 || err != nil || readTask(t, body).Prompt != "Other workspace text" {
+		t.Fatal("second key could not read own binding", code, err)
+	}
+
+	thirdBinding, thirdAgent := uuid.NewString(), "agent:other.gen8"
+	thirdBody, _ := assert("POST", "", create("Other agent text"), uuid.NewString(), "", workspace, thirdAgent, thirdBinding, 201)
+	thirdPath := "/" + readTask(t, thirdBody).ID.String()
+	assert("GET", thirdPath, "", "", "", workspace, agent, thirdBinding, 404)
+	assert("GET", thirdPath, "", "", "", workspace, thirdAgent, thirdBinding, 200)
+	body, _ = assert("GET", "?limit=1", "", "", "", workspace, agent, "", 200)
+	if !bytes.Contains(body, []byte(row.ID.String())) || bytes.Contains(body, []byte(thirdBinding)) || bytes.Contains(body, []byte("prompt")) {
+		t.Fatal("private inventory wrong agent or full text", string(body))
+	}
+	occPath := path + "/occurrences/" + occurrenceID.String()
+	for _, suffix := range []string{path + "/occurrences?limit=1", occPath, occPath + "/result"} {
+		assert("GET", suffix, "", "", "", workspace, agent, binding, 200)
+		assert("GET", suffix, "", "", "", workspace, thirdAgent, binding, 404)
+		assert("GET", suffix, "", "", "", "workspace:b", agent, binding, 403)
+	}
+
+	in.Name, in.Status = "Public after private", "paused"
+	later, err := legacy.Create(t.Context(), access.Principal{ManageAll: true}, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := legacy.List(t.Context(), store.Filter{}, 1, "")
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != later.ID || page.NextCursor == nil {
+		t.Fatal(page, err)
+	}
+	var cursor struct{ Upper int64 }
+	decoded, err := base64.RawURLEncoding.DecodeString(*page.NextCursor)
+	if err != nil || json.Unmarshal(decoded, &cursor) != nil || cursor.Upper != 2 {
+		t.Fatal("private creates consumed legacy sequence", string(decoded), err)
+	}
+	page, err = legacy.List(t.Context(), store.Filter{}, 1, *page.NextCursor)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != legacyTask.ID || page.NextCursor != nil {
+		t.Fatal("legacy cursor did not traverse unaffected records", page, err)
+	}
+
+	var legacyLogin, schema string
+	if err := legacyDB.QueryRow(t.Context(), "SELECT current_user::text, current_schema()").Scan(&legacyLogin, &schema); err != nil {
+		t.Fatal(err)
+	}
+	grantTarget := pgx.Identifier{schema, "schedules"}.Sanitize() + " TO " + pgx.Identifier{legacyLogin}.Sanitize()
+	if _, err := admin.Exec(t.Context(), "GRANT TRUNCATE ON "+grantTarget); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.CheckRole(t.Context(), ""); err == nil {
+		t.Fatal("TRUNCATE holder certified as fenced runtime")
+	}
+
+	otherScope := store.PrivateScope{Workspace: "workspace:b", Agent: agent, Binding: uuid.MustParse(otherBinding)}
+	testUncertainPrivateDispatch(t, storage, wrk, other, otherScope, otherRev, epoch, at)
+	migrationDB := stdlib.OpenDBFromPool(admin)
+	defer func() { _ = migrationDB.Close() }()
+	provider, err := migrate.Provider(migrationDB, "../../migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Down(t.Context()); err == nil {
+		t.Fatal("rollback erased privacy manifest while private rows existed")
+	}
+	if _, err := admin.Exec(t.Context(), "DELETE FROM private_schedule_receipts; DELETE FROM schedule_occurrences; DELETE FROM schedules WHERE private_binding IS NOT NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Down(t.Context()); err != nil {
+		t.Fatal("empty private rollback failed", err)
+	}
+	if _, err := provider.Up(t.Context()); err != nil {
+		t.Fatal("migration reapply failed", err)
+	}
+	if legacyRow, err := legacy.Get(t.Context(), legacyTask.ID); err != nil || legacyRow.Prompt != "public" {
+		t.Fatal("migration changed public schedule", legacyRow, err)
+	}
+}
+
+func testPrivateDispatch(t *testing.T, storage *store.Store, scheduleID, occurrenceID uuid.UUID, binding, revision, epoch string, now time.Time, prompt string) {
+	t.Helper()
+	var calls atomic.Int32
+	sid, rid := uuid.New(), uuid.New()
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodPost:
+			var input struct {
+				Multiple bool                    `json:"allow_multiple_runs"`
+				Env      map[string]string       `json:"env"`
+				Messages []struct{ Text string } `json:"messages"`
+			}
+			var env map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Messages) != 1 || !strings.HasSuffix(input.Messages[0].Text, prompt) || input.Multiple || r.URL.Path != "/api/v1/sessions" || r.Header.Get("Idempotency-Key") == "" || json.Unmarshal([]byte(input.Env["ORPHEUS_SPACE_CONTEXT"]), &env) != nil || env["binding_id"] != binding || env["schedule_revision"] != revision || env["schedule_id"] != scheduleID.String() || env["occurrence_id"] != occurrenceID.String() {
+				w.WriteHeader(422)
+				return
+			}
+			calls.Add(1)
+			w.WriteHeader(202)
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": sid, "run_id": rid})
+		default:
+			_, _ = io.WriteString(w, `{"status":"running"}`)
+		}
+	}))
+	defer h.Close()
+	coreClient, err := core.New(h.URL, "local-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &worker.Worker{Store: storage, Core: coreClient, Now: func() time.Time { return now }, Build: worker.Builder(config.Config{RevisionEpoch: epoch})}
+	if err := w.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := storage.Pool.QueryRow(t.Context(), "SELECT state FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(&state); err != nil || state != "accepted" || calls.Load() != 1 {
+		t.Fatal("private occurrence not accepted on old Core contract", state, calls.Load(), err)
+	}
+}
+
+func testUncertainPrivateDispatch(t *testing.T, gateway, scheduler *store.Store, task scheduleView, scope store.PrivateScope, revision, epoch string, now time.Time) {
+	t.Helper()
+	// Model a Core acceptance with a lost network response and no read-only
+	// lookup for the receipt. The worker must not reissue against a new revision
+	// or free the schedule for a later slot on this ambiguous history.
+	const activate = `{"status":"active"}`
+	const pause = `{"status":"paused"}`
+	change := func(patch, before string) string {
+		t.Helper()
+		_, after, err := gateway.UpdatePrivate(t.Context(), scope, task.ID, []byte(patch), epoch, before, uuid.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return after
+	}
+	revision = change(activate, revision)
+	next := now.Add(time.Minute)
+	if err := scheduler.Plan(t.Context(), task.ID, next); err != nil {
+		t.Fatal(err)
+	}
+	var occurrenceID uuid.UUID
+	if err := scheduler.Pool.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE schedule_id=$1", task.ID).Scan(&occurrenceID); err != nil {
+		t.Fatal(err)
+	}
+	var sends atomic.Int32
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var input struct {
+				ExternalKey string `json:"external_key"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.ExternalKey != task.ID.String() {
+				w.WriteHeader(422)
+				return
+			}
+			sends.Add(1)
+			c, _, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				_ = c.Close()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"running"}`)
+	}))
+	defer h.Close()
+	client, err := core.New(h.URL, "local-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &worker.Worker{Store: scheduler, Core: client, Now: func() time.Time { return next }, Build: worker.Builder(config.Config{RevisionEpoch: epoch})}
+	if err := w.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var uncertain bool
+	if err := scheduler.Pool.QueryRow(t.Context(), "SELECT uncertain FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(&uncertain); err != nil || !uncertain || sends.Load() != 1 {
+		t.Fatal("missing ambiguous acceptance", uncertain, sends.Load(), err)
+	}
+	revision = change(pause, revision)
+	revision = change(`{"name":"new revision"}`, revision)
+	_ = change(activate, revision)
+	for range 3 {
+		next = next.Add(time.Minute)
+		if err := w.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var state, code string
+	var completed *time.Time
+	if err := scheduler.Pool.QueryRow(t.Context(), "SELECT state, error_code, completed_at FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(&state, &code, &completed); err != nil || state != "dispatching" || code != "private_revision_changed_outcome_unknown" || completed != nil || sends.Load() != 1 {
+		t.Fatal("uncertain occurrence did not remain fenced and active", state, code, completed, sends.Load(), err)
+	}
+	var count int
+	if err := scheduler.Pool.QueryRow(t.Context(), "SELECT count(*) FROM schedule_occurrences WHERE schedule_id=$1", task.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("overlapping schedule occurred", count, err)
+	}
+}

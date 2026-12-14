@@ -25,10 +25,21 @@ func (e *Failure) Error() string { return e.Code }
 
 type Client struct{ api *coreapi.Client }
 
+type singleDispatchAttempt struct{}
+
+// SingleDispatchAttempt disables implicit net/http replay of a private dispatch
+// after a transport failure. It does not change legacy occurrence recovery.
+func SingleDispatchAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleDispatchAttempt{}, true)
+}
+
 func New(host, key string) (*Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxConnsPerHost = 16
-	c, err := coreapi.NewClient(host, coreapi.WithHTTPClient(&http.Client{Timeout: 20 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}), coreapi.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
+	c, err := coreapi.NewClient(host, coreapi.WithHTTPClient(&http.Client{Timeout: 20 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}), coreapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		if ctx.Value(singleDispatchAttempt{}) != nil {
+			r.GetBody = nil
+		}
 		r.Header.Set("Authorization", "Bearer "+key)
 		return nil
 	}))

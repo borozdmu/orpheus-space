@@ -64,7 +64,9 @@ and pin a release tag of the root module.
 | `POST /api/v1/schedules/{id}/reset-session` | Detach reusable session; 409 while an occurrence is active |
 | `GET /api/v1/auth/session` | Public browser access state |
 
-All users with access can read all schedules and their history/results. SAML
+All users with access can read all public schedules and their history/results.
+The optional [private gateway API](docs/private-schedules.md) is not part of
+this public API or portal. SAML
 administrators listed in `[access].admin_emails` can manage any schedule; other
 SAML users can create only for themselves and change only schedules whose
 `owner_email` matches their session email. This includes pause/resume, delete

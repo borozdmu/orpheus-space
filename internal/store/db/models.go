@@ -29,6 +29,16 @@ type BrowserSession struct {
 	Email       *string   `json:"email"`
 }
 
+type PrivateScheduleReceipt struct {
+	Operation       string    `json:"operation"`
+	Key             uuid.UUID `json:"key"`
+	BindingID       uuid.UUID `json:"binding_id"`
+	ScheduleID      uuid.UUID `json:"schedule_id"`
+	Fingerprint     string    `json:"fingerprint"`
+	EpochBinding    string    `json:"epoch_binding"`
+	AppliedRevision int64     `json:"applied_revision"`
+}
+
 type Schedule struct {
 	ID                  uuid.UUID  `json:"id"`
 	Sequence            *int64     `json:"sequence"`
@@ -52,6 +62,9 @@ type Schedule struct {
 	Services            []string   `json:"services"`
 	EditRevision        int64      `json:"edit_revision"`
 	OwnerRevision       int64      `json:"owner_revision"`
+	PrivateWorkspace    *string    `json:"private_workspace"`
+	PrivateAgent        *string    `json:"private_agent"`
+	PrivateBinding      *uuid.UUID `json:"private_binding"`
 }
 
 type ScheduleCreateKey struct {
@@ -86,6 +99,7 @@ type ScheduleOccurrence struct {
 	FinishedAt         *time.Time `json:"finished_at"`
 	RunErrorCode       *string    `json:"run_error_code"`
 	SyncErrorCode      *string    `json:"sync_error_code"`
+	PrivateRevision    *string    `json:"private_revision"`
 }
 
 type ScheduleUpdateReceipt struct {

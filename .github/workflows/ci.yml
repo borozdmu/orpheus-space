@@ -21,6 +21,8 @@ jobs:
           persist-credentials: false
       - name: Check modules, lint, dead code, tests, race, vulnerabilities, and build
         run: make check
+      - name: Run real IdP browser round trip
+        run: make test-saml
       - name: Build and smoke-test production image
         run: make smoke
       - name: Stop test services
