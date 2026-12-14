@@ -39,32 +39,39 @@ type PrivateScheduleReceipt struct {
 	AppliedRevision int64     `json:"applied_revision"`
 }
 
+type PrivateScheduleRequirement struct {
+	ScheduleID      uuid.UUID `json:"schedule_id"`
+	AppliedRevision int64     `json:"applied_revision"`
+	OpaqueReceipt   string    `json:"opaque_receipt"`
+}
+
 type Schedule struct {
-	ID                  uuid.UUID  `json:"id"`
-	Sequence            *int64     `json:"sequence"`
-	Name                string     `json:"name"`
-	Prompt              string     `json:"prompt"`
-	Cron                string     `json:"cron"`
-	Timezone            string     `json:"timezone"`
-	Status              string     `json:"status"`
-	Model               *string    `json:"model"`
-	SessionMode         string     `json:"session_mode"`
-	OwnerEmail          *string    `json:"owner_email"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
-	NextRunAt           *time.Time `json:"next_run_at"`
-	CronStartedAt       time.Time  `json:"cron_started_at"`
-	DeletedAt           *time.Time `json:"deleted_at"`
-	ReusableSessionID   *uuid.UUID `json:"reusable_session_id"`
-	ReusableFingerprint *string    `json:"reusable_fingerprint"`
-	Profile             string     `json:"profile"`
-	Template            string     `json:"template"`
-	Services            []string   `json:"services"`
-	EditRevision        int64      `json:"edit_revision"`
-	OwnerRevision       int64      `json:"owner_revision"`
-	PrivateWorkspace    *string    `json:"private_workspace"`
-	PrivateAgent        *string    `json:"private_agent"`
-	PrivateBinding      *uuid.UUID `json:"private_binding"`
+	ID                          uuid.UUID  `json:"id"`
+	Sequence                    *int64     `json:"sequence"`
+	Name                        string     `json:"name"`
+	Prompt                      string     `json:"prompt"`
+	Cron                        string     `json:"cron"`
+	Timezone                    string     `json:"timezone"`
+	Status                      string     `json:"status"`
+	Model                       *string    `json:"model"`
+	SessionMode                 string     `json:"session_mode"`
+	OwnerEmail                  *string    `json:"owner_email"`
+	CreatedAt                   time.Time  `json:"created_at"`
+	UpdatedAt                   time.Time  `json:"updated_at"`
+	NextRunAt                   *time.Time `json:"next_run_at"`
+	CronStartedAt               time.Time  `json:"cron_started_at"`
+	DeletedAt                   *time.Time `json:"deleted_at"`
+	ReusableSessionID           *uuid.UUID `json:"reusable_session_id"`
+	ReusableFingerprint         *string    `json:"reusable_fingerprint"`
+	Profile                     string     `json:"profile"`
+	Template                    string     `json:"template"`
+	Services                    []string   `json:"services"`
+	EditRevision                int64      `json:"edit_revision"`
+	OwnerRevision               int64      `json:"owner_revision"`
+	PrivateWorkspace            *string    `json:"private_workspace"`
+	PrivateAgent                *string    `json:"private_agent"`
+	PrivateBinding              *uuid.UUID `json:"private_binding"`
+	PrivateRequirementsRevision *int64     `json:"private_requirements_revision"`
 }
 
 type ScheduleCreateKey struct {

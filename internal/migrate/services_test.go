@@ -53,7 +53,7 @@ func TestServicesMigrationPreservesSchedulesAndFrozenRequests(t *testing.T) {
 		}
 		return raw
 	}
-	const tasks = `SELECT jsonb_agg(to_jsonb(s)-'env_from'-'services'-'reusable_session_id'-'reusable_fingerprint'-'edit_revision'-'owner_revision'-'private_workspace'-'private_agent'-'private_binding' ORDER BY id) FROM schedules s`
+	const tasks = `SELECT jsonb_agg(to_jsonb(s)-'env_from'-'services'-'reusable_session_id'-'reusable_fingerprint'-'edit_revision'-'owner_revision'-'private_workspace'-'private_agent'-'private_binding'-'private_requirements_revision' ORDER BY id) FROM schedules s`
 	const occurrences = `SELECT jsonb_agg(to_jsonb(o)-'private_revision' ORDER BY id) FROM schedule_occurrences o`
 	const keys = `SELECT jsonb_agg(jsonb_build_object('key',key,'fingerprint',fingerprint,'response',response-'env_from'-'services') ORDER BY key) FROM schedule_create_keys`
 	beforeTasks, beforeOccurrences, beforeKeys := snapshot(tasks), snapshot(occurrences), snapshot(keys)

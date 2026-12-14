@@ -442,6 +442,10 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if _, err := provider.DownTo(t.Context(), 16); err == nil {
 		t.Fatal("rollback silently discarded the explicit model")
 	}
+	// Later migrations may already have rolled back before the model guard failed.
+	if _, err := provider.Up(t.Context()); err != nil {
+		t.Fatal("failed to restore the current schema before clearing the model", err)
+	}
 	cleared, _ := assert("PATCH", path, `{"model":null}`, uuid.NewString(), activeRev, workspace, agent, binding, 200)
 	if readTask(t, cleared).Model != nil {
 		t.Fatal("explicit null did not restore the profile default")

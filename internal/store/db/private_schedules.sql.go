@@ -14,26 +14,27 @@ import (
 
 const createPrivateSchedule = `-- name: CreatePrivateSchedule :one
 INSERT INTO schedules (id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, services,
-                       created_at, updated_at, cron_started_at, profile, template, private_workspace, private_agent, private_binding) OVERRIDING SYSTEM VALUE
+                       created_at, updated_at, cron_started_at, profile, template, private_workspace, private_agent, private_binding, private_requirements_revision) OVERRIDING SYSTEM VALUE
 VALUES ($1, nextval('private_schedule_sequence'), $2, $3, $4, $5, 'paused', $6, 'new', $7, $8,
-        $9, $9, $9, $10, $11, $12, $13, $14) RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding
+        $9, $9, $9, $10, $11, $12, $13, $14, CASE WHEN $15::boolean THEN 0::bigint END) RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding, private_requirements_revision
 `
 
 type CreatePrivateScheduleParams struct {
-	ID         uuid.UUID  `json:"id"`
-	Name       string     `json:"name"`
-	Prompt     string     `json:"prompt"`
-	Cron       string     `json:"cron"`
-	Timezone   string     `json:"timezone"`
-	Model      *string    `json:"model"`
-	OwnerEmail *string    `json:"owner_email"`
-	Services   []string   `json:"services"`
-	Now        time.Time  `json:"now"`
-	Profile    string     `json:"profile"`
-	Template   string     `json:"template"`
-	Workspace  *string    `json:"workspace"`
-	Agent      *string    `json:"agent"`
-	Binding    *uuid.UUID `json:"binding"`
+	ID               uuid.UUID  `json:"id"`
+	Name             string     `json:"name"`
+	Prompt           string     `json:"prompt"`
+	Cron             string     `json:"cron"`
+	Timezone         string     `json:"timezone"`
+	Model            *string    `json:"model"`
+	OwnerEmail       *string    `json:"owner_email"`
+	Services         []string   `json:"services"`
+	Now              time.Time  `json:"now"`
+	Profile          string     `json:"profile"`
+	Template         string     `json:"template"`
+	Workspace        *string    `json:"workspace"`
+	Agent            *string    `json:"agent"`
+	Binding          *uuid.UUID `json:"binding"`
+	WithRequirements bool       `json:"with_requirements"`
 }
 
 func (q *Queries) CreatePrivateSchedule(ctx context.Context, arg CreatePrivateScheduleParams) (Schedule, error) {
@@ -52,6 +53,7 @@ func (q *Queries) CreatePrivateSchedule(ctx context.Context, arg CreatePrivateSc
 		arg.Workspace,
 		arg.Agent,
 		arg.Binding,
+		arg.WithRequirements,
 	)
 	var i Schedule
 	err := row.Scan(
@@ -80,6 +82,7 @@ func (q *Queries) CreatePrivateSchedule(ctx context.Context, arg CreatePrivateSc
 		&i.PrivateWorkspace,
 		&i.PrivateAgent,
 		&i.PrivateBinding,
+		&i.PrivateRequirementsRevision,
 	)
 	return i, err
 }
@@ -181,7 +184,7 @@ func (q *Queries) GetPrivateReceipt(ctx context.Context, arg GetPrivateReceiptPa
 }
 
 const getPrivateSchedule = `-- name: GetPrivateSchedule :one
-SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding FROM schedules WHERE id = $1 AND private_binding = $2 AND private_workspace = $3 AND private_agent = $4
+SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding, private_requirements_revision FROM schedules WHERE id = $1 AND private_binding = $2 AND private_workspace = $3 AND private_agent = $4
   AND deleted_at IS NULL
 `
 
@@ -226,6 +229,7 @@ func (q *Queries) GetPrivateSchedule(ctx context.Context, arg GetPrivateSchedule
 		&i.PrivateWorkspace,
 		&i.PrivateAgent,
 		&i.PrivateBinding,
+		&i.PrivateRequirementsRevision,
 	)
 	return i, err
 }
@@ -449,7 +453,7 @@ func (q *Queries) ListPrivateSchedules(ctx context.Context, arg ListPrivateSched
 }
 
 const lockPrivateSchedule = `-- name: LockPrivateSchedule :one
-SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding FROM schedules WHERE id = $1 AND private_binding = $2 AND private_workspace = $3 AND private_agent = $4
+SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding, private_requirements_revision FROM schedules WHERE id = $1 AND private_binding = $2 AND private_workspace = $3 AND private_agent = $4
   AND deleted_at IS NULL FOR UPDATE
 `
 
@@ -494,12 +498,13 @@ func (q *Queries) LockPrivateSchedule(ctx context.Context, arg LockPrivateSchedu
 		&i.PrivateWorkspace,
 		&i.PrivateAgent,
 		&i.PrivateBinding,
+		&i.PrivateRequirementsRevision,
 	)
 	return i, err
 }
 
 const lockWorkerSchedule = `-- name: LockWorkerSchedule :one
-SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding FROM schedules WHERE id = $1 AND ($2::boolean OR private_binding IS NULL) FOR UPDATE
+SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding, private_requirements_revision FROM schedules WHERE id = $1 AND ($2::boolean OR private_binding IS NULL) FOR UPDATE
 `
 
 type LockWorkerScheduleParams struct {
@@ -536,27 +541,30 @@ func (q *Queries) LockWorkerSchedule(ctx context.Context, arg LockWorkerSchedule
 		&i.PrivateWorkspace,
 		&i.PrivateAgent,
 		&i.PrivateBinding,
+		&i.PrivateRequirementsRevision,
 	)
 	return i, err
 }
 
 const writePrivateSchedule = `-- name: WritePrivateSchedule :one
 UPDATE schedules SET name = $1, prompt = $2, cron = $3, timezone = $4, status = $5, model = $6,
-                     updated_at = $7, next_run_at = $8, cron_started_at = $9
-WHERE id = $10 AND private_binding IS NOT NULL AND deleted_at IS NULL RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding
+                     updated_at = $7, next_run_at = $8, cron_started_at = $9,
+                     private_requirements_revision = CASE WHEN $10::boolean THEN edit_revision + 1 ELSE private_requirements_revision END
+WHERE id = $11 AND private_binding IS NOT NULL AND deleted_at IS NULL RETURNING id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding, private_requirements_revision
 `
 
 type WritePrivateScheduleParams struct {
-	Name          string     `json:"name"`
-	Prompt        string     `json:"prompt"`
-	Cron          string     `json:"cron"`
-	Timezone      string     `json:"timezone"`
-	Status        string     `json:"status"`
-	Model         *string    `json:"model"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	NextRunAt     *time.Time `json:"next_run_at"`
-	CronStartedAt time.Time  `json:"cron_started_at"`
-	ID            uuid.UUID  `json:"id"`
+	Name             string     `json:"name"`
+	Prompt           string     `json:"prompt"`
+	Cron             string     `json:"cron"`
+	Timezone         string     `json:"timezone"`
+	Status           string     `json:"status"`
+	Model            *string    `json:"model"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	NextRunAt        *time.Time `json:"next_run_at"`
+	CronStartedAt    time.Time  `json:"cron_started_at"`
+	WithRequirements bool       `json:"with_requirements"`
+	ID               uuid.UUID  `json:"id"`
 }
 
 func (q *Queries) WritePrivateSchedule(ctx context.Context, arg WritePrivateScheduleParams) (Schedule, error) {
@@ -570,6 +578,7 @@ func (q *Queries) WritePrivateSchedule(ctx context.Context, arg WritePrivateSche
 		arg.UpdatedAt,
 		arg.NextRunAt,
 		arg.CronStartedAt,
+		arg.WithRequirements,
 		arg.ID,
 	)
 	var i Schedule
@@ -599,6 +608,7 @@ func (q *Queries) WritePrivateSchedule(ctx context.Context, arg WritePrivateSche
 		&i.PrivateWorkspace,
 		&i.PrivateAgent,
 		&i.PrivateBinding,
+		&i.PrivateRequirementsRevision,
 	)
 	return i, err
 }

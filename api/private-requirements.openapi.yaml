@@ -1,0 +1,77 @@
+openapi: 3.1.0
+info:
+  title: Space private requirements attachment
+  version: 1.0.0
+  description: Attach opaque Provider requirements to an exact private schedule mutation. This API never determines Kord entitlement or whether source restrictions apply.
+security:
+  - pinnedClient: []
+paths:
+  /internal/v1/private-schedule-requirements:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+      - $ref: '#/components/parameters/Key'
+    post:
+      operationId: createPrivateScheduleWithRequirements
+      requestBody: {$ref: '#/components/requestBodies/Frame'}
+      responses:
+        '201': {$ref: './private-schedules.openapi.yaml#/components/responses/Schedule'}
+        default: {description: No attachment or mutation was accepted. An ambiguous outcome still requires positive receipt recovery.}
+  /internal/v1/private-schedule-requirements/{id}:
+    parameters:
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+      - $ref: '#/components/parameters/Key'
+    patch:
+      operationId: editPrivateScheduleWithRequirements
+      parameters:
+        - name: If-Schedule-Revision
+          in: header
+          required: true
+          schema: {$ref: './private-schedules.openapi.yaml#/components/schemas/Revision'}
+      requestBody: {$ref: '#/components/requestBodies/Frame'}
+      responses:
+        '200': {$ref: './private-schedules.openapi.yaml#/components/responses/Schedule'}
+        default: {description: No attachment or mutation was accepted. An ambiguous outcome still requires positive receipt recovery.}
+  /internal/v1/private-schedule-viewer/{id}/requirements:
+    parameters:
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+    get:
+      operationId: observeCurrentPrivateScheduleRequirements
+      description: Only the enrolled Provider observer can get ciphertext and commit identifiers for the exact current revision. Never returns prompt bytes.
+      responses:
+        '200':
+          description: Present current attachment, not a policy decision.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revision, commitEvidenceDigest, requirementsDigest, opaqueReceipt]
+                properties:
+                  revision: {$ref: './private-schedules.openapi.yaml#/components/schemas/Revision'}
+                  commitEvidenceDigest: {$ref: './private-viewer.openapi.yaml#/components/schemas/Digest'}
+                  requirementsDigest: {$ref: './private-viewer.openapi.yaml#/components/schemas/Digest'}
+                  opaqueReceipt: {type: string, minLength: 1, maxLength: 196608}
+        default: {description: No attachment disclosed. Missing evidence is not a classification of the prompt.}
+components:
+  securitySchemes:
+    pinnedClient: {type: mutualTLS}
+  parameters:
+    Workspace: {$ref: './private-schedules.openapi.yaml#/components/parameters/Workspace'}
+    Agent: {$ref: './private-schedules.openapi.yaml#/components/parameters/Agent'}
+    Binding: {$ref: './private-schedules.openapi.yaml#/components/parameters/Binding'}
+    Key: {$ref: './private-schedules.openapi.yaml#/components/parameters/Key'}
+  requestBodies:
+    Frame:
+      required: true
+      description: Four-byte unsigned big-endian receipt length, exact ASCII signed/encrypted Provider token, then the original UTF-8 private schedule JSON for create/edit. The receipt limit is 196608 bytes; the original JSON remains limited to 1 MiB.
+      content:
+        application/octet-stream:
+          schema: {type: string, format: binary}
