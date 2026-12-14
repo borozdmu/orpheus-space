@@ -421,13 +421,13 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.Down(t.Context()); err == nil {
+	if _, err := provider.DownTo(t.Context(), 14); err == nil {
 		t.Fatal("rollback erased privacy manifest while private rows existed")
 	}
 	if _, err := admin.Exec(t.Context(), "DELETE FROM private_schedule_receipts; DELETE FROM schedule_occurrences; DELETE FROM schedules WHERE private_binding IS NOT NULL"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.Down(t.Context()); err != nil {
+	if _, err := provider.DownTo(t.Context(), 14); err != nil {
 		t.Fatal("empty private rollback failed", err)
 	}
 	if _, err := provider.Up(t.Context()); err != nil {

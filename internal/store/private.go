@@ -311,7 +311,7 @@ func (s *Store) CheckRole(ctx context.Context, expected string) error {
 	if err := s.Pool.QueryRow(ctx, check).Scan(&actual, &safe); err != nil {
 		return err
 	}
-	if !safe || (expected != "" && expected != actual) || (expected == "" && (actual == "space_private_worker" || actual == "space_private_api")) {
+	if !safe || (expected != "" && expected != actual) || (expected == "" && (actual == "space_private_worker" || actual == "space_private_api" || actual == PrivateViewerRole)) {
 		return fmt.Errorf("database role does not meet the private schedule fence")
 	}
 	return nil
@@ -321,34 +321,67 @@ type PrivateInventoryItem struct {
 	ID        uuid.UUID  `json:"id"`
 	Binding   uuid.UUID  `json:"binding_id"`
 	Name      string     `json:"name"`
+	Cron      string     `json:"cron"`
+	Timezone  string     `json:"timezone"`
 	Status    string     `json:"status"`
 	NextRunAt *time.Time `json:"next_run_at"`
 	Revision  string     `json:"revision"`
 }
 
-func (s *Store) ListPrivate(ctx context.Context, workspace, agent, epoch string, limit int, token string) ([]PrivateInventoryItem, *string, error) {
+func privateInventoryItem(row db.ListPrivateSchedulesRow, epoch string) PrivateInventoryItem {
+	return PrivateInventoryItem{ID: row.ID, Binding: *row.PrivateBinding, Name: row.Name, Cron: row.Cron, Timezone: row.Timezone, Status: row.Status, NextRunAt: row.NextRunAt, Revision: Revision(epoch, row.ID, row.EditRevision)}
+}
+
+func (s *Store) GetPrivateInventoryItem(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch string) (PrivateInventoryItem, error) {
+	row, err := db.New(s.Pool).GetPrivateInventoryItem(ctx, db.GetPrivateInventoryItemParams{ID: id, Binding: &scope.Binding, Workspace: &scope.Workspace, Agent: &scope.Agent})
+	if err != nil {
+		return PrivateInventoryItem{}, missing(err)
+	}
+	return privateInventoryItem(db.ListPrivateSchedulesRow(row), epoch), nil
+}
+
+func (s *Store) ListPrivate(ctx context.Context, workspace, agent, epoch string, limit int, token, expected string) ([]PrivateInventoryItem, *string, string, error) {
 	if limit < 1 || limit > 200 {
-		return nil, nil, schedule.InvalidAt("query", "limit")
+		return nil, nil, "", schedule.InvalidAt("query", "limit")
 	}
 	pos, err := decodePrivateCursor(token, workspace+"/"+agent)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	rows, err := db.New(s.Pool).ListPrivateSchedules(ctx, db.ListPrivateSchedulesParams{Workspace: &workspace, Agent: &agent, HasPosition: token != "", Position: pos.ID, PageLimit: limit + 1})
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	q := db.New(tx)
+	digest, err := q.GetPrivateInventoryRevision(ctx, db.GetPrivateInventoryRevisionParams{Workspace: &workspace, Agent: &agent})
+	if err != nil {
+		return nil, nil, "", err
+	}
+	// Epoch and exact scope prevent a token from surviving restores or being
+	// confused with an identical empty inventory in a different workspace.
+	generation := viewerDigest("space.private.inventory.v1\n" + epoch + "\n" + workspace + "\n" + agent + "\n" + digest)
+	if (token != "" && pos.InventoryRevision != generation) || (expected != "" && expected != generation) {
+		return nil, nil, "", schedule.Fail(409, "private_inventory_changed", "Private inventory changed; restart from the first page.")
+	}
+	rows, err := q.ListPrivateSchedules(ctx, db.ListPrivateSchedulesParams{Workspace: &workspace, Agent: &agent, HasPosition: token != "", Position: pos.ID, PageLimit: limit + 1})
+	if err != nil {
+		return nil, nil, "", err
 	}
 	items := make([]PrivateInventoryItem, 0, min(len(rows), limit))
 	var next *string
 	if len(rows) > limit {
 		rows = rows[:limit]
-		pos.ID = rows[limit-1].ID
+		pos.ID, pos.InventoryRevision = rows[limit-1].ID, generation
 		next = new(encodePrivateCursor(pos))
 	}
 	for _, row := range rows {
-		items = append(items, PrivateInventoryItem{ID: row.ID, Binding: *row.PrivateBinding, Name: row.Name, Status: row.Status, NextRunAt: row.NextRunAt, Revision: Revision(epoch, row.ID, row.EditRevision)})
+		items = append(items, privateInventoryItem(row, epoch))
 	}
-	return items, next, nil
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, "", err
+	}
+	return items, next, generation, nil
 }
 
 func decodePrivateCursor(token, filter string) (cursor, error) {

@@ -1,0 +1,91 @@
+openapi: 3.1.0
+info:
+  title: Space private schedule viewer
+  version: 1.0.0
+  description: Private TLS 1.3 endpoint for enrolled Provider observers and cabinet readers. Never served by the public or management API.
+security:
+  - pinnedClient: []
+paths:
+  /internal/v1/private-schedule-viewer/{id}/observe:
+    parameters:
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Id'
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Workspace'
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Agent'
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Binding'
+    get:
+      operationId: observePrivateSchedule
+      description: Metadata-only current state, available to the matching enrolled Provider observer.
+      responses:
+        '200':
+          description: Current private commit evidence without prompt bytes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Observation'}
+        default:
+          description: No observation was disclosed.
+  /internal/v1/private-schedule-viewer/{id}/read:
+    parameters:
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Id'
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Workspace'
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Agent'
+      - $ref: './private-schedules.openapi.yaml#/components/parameters/Binding'
+    post:
+      operationId: readPrivateSchedulePrompt
+      description: Return the exact current prompt only to an enrolled cabinet reader with a valid Provider viewer-read permit for this audience and committed revision. Request body maximum 16 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [permit, audienceDigest]
+              properties:
+                permit: {type: string, description: Two canonical raw base64url segments separated by a dot.}
+                audienceDigest: {$ref: '#/components/schemas/Digest'}
+      responses:
+        '200':
+          description: Full prompt. No-store; disclose it only to the independently rechecked audience.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Read'}
+        default:
+          description: No prompt was disclosed.
+components:
+  securitySchemes:
+    pinnedClient:
+      type: mutualTLS
+  schemas:
+    Digest:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+    Observation:
+      type: object
+      additionalProperties: false
+      required: [schema, workspaceId, agentGeneration, spaceBindingId, scheduleId, revision, promptDigest, ownerDigest, spaceEpoch, commitEvidenceDigest]
+      properties:
+        schema: {const: space-private-viewer-observation.v1}
+        workspaceId: {$ref: './private-schedules.openapi.yaml#/components/schemas/ScopeComponent'}
+        agentGeneration: {$ref: './private-schedules.openapi.yaml#/components/schemas/ScopeComponent'}
+        spaceBindingId: {$ref: './private-schedules.openapi.yaml#/components/schemas/UUID'}
+        scheduleId: {$ref: './private-schedules.openapi.yaml#/components/schemas/UUID'}
+        revision: {$ref: './private-schedules.openapi.yaml#/components/schemas/Revision'}
+        promptDigest: {$ref: '#/components/schemas/Digest'}
+        ownerDigest: {$ref: '#/components/schemas/Digest'}
+        spaceEpoch: {$ref: './private-schedules.openapi.yaml#/components/schemas/UUID'}
+        commitEvidenceDigest: {$ref: '#/components/schemas/Digest'}
+    Read:
+      type: object
+      additionalProperties: false
+      required: [schema, scheduleId, revision, promptDigest, prompt, name, cron, timezone, status, nextRunAt]
+      properties:
+        schema: {const: space-private-viewer-read.v1}
+        scheduleId: {$ref: './private-schedules.openapi.yaml#/components/schemas/UUID'}
+        revision: {$ref: './private-schedules.openapi.yaml#/components/schemas/Revision'}
+        promptDigest: {$ref: '#/components/schemas/Digest'}
+        prompt: {type: string, description: Exact unmodified UTF-8 bytes after decoding the JSON string.}
+        name: {type: string}
+        cron: {type: string}
+        timezone: {type: string}
+        status: {type: string, enum: [active, paused]}
+        nextRunAt: {type: [string, 'null'], format: date-time}

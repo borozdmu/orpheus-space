@@ -549,11 +549,12 @@ type Filter struct {
 	Status  string   `json:"status"`
 }
 type cursor struct {
-	Version  int       `json:"v"`
-	Upper    int64     `json:"upper"`
-	Position time.Time `json:"at"`
-	ID       uuid.UUID `json:"id"`
-	Filter   string    `json:"filter"`
+	Version           int       `json:"v"`
+	Upper             int64     `json:"upper"`
+	Position          time.Time `json:"at"`
+	ID                uuid.UUID `json:"id"`
+	Filter            string    `json:"filter"`
+	InventoryRevision string    `json:"inventory_revision,omitempty"`
 }
 
 func invalidCursor() error {

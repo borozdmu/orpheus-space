@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestGenerationChecksContentWithoutMutatingFiles(t *testing.T) {
@@ -182,5 +184,27 @@ func TestClientOnlyGeneration(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("client generation touched %s", path)
 		}
+	}
+}
+
+func TestPrivateGatewaySpecificationsParse(t *testing.T) {
+	for _, name := range []string{"private-schedules.openapi.yaml", "private-viewer.openapi.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("../..", "api", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				OpenAPI    string `yaml:"openapi"`
+				Paths      map[string]any
+				Components map[string]any
+			}
+			if err := yaml.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if doc.OpenAPI != "3.1.0" || len(doc.Paths) == 0 || len(doc.Components) == 0 {
+				t.Fatal("incomplete private OpenAPI contract")
+			}
+		})
 	}
 }

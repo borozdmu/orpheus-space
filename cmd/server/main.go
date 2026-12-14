@@ -156,7 +156,7 @@ func serve(ctx context.Context, cfg config.Config) error {
 	}
 	defer func() { _ = systemListener.Close() }()
 	servers := []*http.Server{{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}, {Handler: probes, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}}
-	failures := make(chan error, 3)
+	failures := make(chan error, 4)
 	if address := os.Getenv("ORPHEUS_PRIVATE_SCHEDULES_ADDRESS"); address != "" {
 		privatePool, privateListener, privateServer, err := openPrivate(ctx, cfg, storage, address, coreClient)
 		if err != nil {
@@ -166,6 +166,16 @@ func serve(ctx context.Context, cfg config.Config) error {
 		defer func() { _ = privateListener.Close() }()
 		servers = append(servers, privateServer)
 		go func() { failures <- privateServer.ServeTLS(privateListener, "", "") }()
+	}
+	if address := os.Getenv("ORPHEUS_PRIVATE_VIEWER_ADDRESS"); address != "" {
+		viewerPool, viewerListener, viewerServer, err := openPrivateViewer(ctx, cfg, storage, address)
+		if err != nil {
+			return fail("private_viewer", "cannot open private viewer listener", err)
+		}
+		defer viewerPool.Close()
+		defer func() { _ = viewerListener.Close() }()
+		servers = append(servers, viewerServer)
+		go func() { failures <- viewerServer.ServeTLS(viewerListener, "", "") }()
 	}
 	go func() { failures <- servers[0].Serve(apiListener) }()
 	go func() { failures <- servers[1].Serve(systemListener) }()
@@ -338,6 +348,55 @@ func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, ad
 		Handler: httpserver.PrivateHandler(&private, cfg.RevisionEpoch, peers, coreClient), TLSConfig: peers.TLS,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384,
+	}
+	return pool, listener, server, nil
+}
+
+func openPrivateViewer(ctx context.Context, cfg config.Config, public *store.Store, address string) (*pgxpool.Pool, net.Listener, *http.Server, error) {
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if cfg.RevisionEpoch == "" {
+		return nil, nil, nil, errors.New("private viewer requires a revision epoch")
+	}
+	if err := public.CheckRole(bounded, ""); err != nil {
+		return nil, nil, nil, err
+	}
+	dsn := os.Getenv("ORPHEUS_PRIVATE_VIEWER_DATABASE_URL")
+	if dsn == "" {
+		return nil, nil, nil, errors.New("private viewer database URL is required")
+	}
+	pc, err := config.DatabasePoolConfig(dsn)
+	if err != nil {
+		return nil, nil, nil, errors.New("invalid private viewer database configuration")
+	}
+	cert, err := tls.LoadX509KeyPair(os.Getenv("ORPHEUS_PRIVATE_VIEWER_CERT"), os.Getenv("ORPHEUS_PRIVATE_VIEWER_KEY"))
+	if err != nil {
+		return nil, nil, nil, errors.New("invalid private viewer server key pair")
+	}
+	peers, err := httpserver.PrivateViewerTLS(cert, os.Getenv("ORPHEUS_PRIVATE_VIEWER_ENROLLMENT"), os.Getenv("ORPHEUS_PRIVATE_GATEWAY_WORKSPACE_PINS"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(bounded, pc)
+	if err != nil {
+		return nil, nil, nil, errors.New("cannot initialize private viewer database pool")
+	}
+	viewer := &store.Store{Pool: pool}
+	if err := viewer.CheckPrivateViewerRole(bounded); err != nil {
+		pool.Close()
+		return nil, nil, nil, err
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		pool.Close()
+		return nil, nil, nil, err
+	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	server := &http.Server{
+		Handler: httpserver.PrivateViewerHandler(viewer, cfg.RevisionEpoch, peers), TLSConfig: peers.TLS, Protocols: protocols,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second,
+		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
 	}
 	return pool, listener, server, nil
 }

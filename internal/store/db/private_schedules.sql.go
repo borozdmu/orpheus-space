@@ -82,6 +82,67 @@ func (q *Queries) CreatePrivateSchedule(ctx context.Context, arg CreatePrivateSc
 	return i, err
 }
 
+const getPrivateInventoryItem = `-- name: GetPrivateInventoryItem :one
+SELECT id, private_binding, name, cron, timezone, status, next_run_at, edit_revision FROM schedules
+WHERE id = $1 AND private_binding = $2 AND private_workspace = $3 AND private_agent = $4 AND deleted_at IS NULL
+`
+
+type GetPrivateInventoryItemParams struct {
+	ID        uuid.UUID  `json:"id"`
+	Binding   *uuid.UUID `json:"binding"`
+	Workspace *string    `json:"workspace"`
+	Agent     *string    `json:"agent"`
+}
+
+type GetPrivateInventoryItemRow struct {
+	ID             uuid.UUID  `json:"id"`
+	PrivateBinding *uuid.UUID `json:"private_binding"`
+	Name           string     `json:"name"`
+	Cron           string     `json:"cron"`
+	Timezone       string     `json:"timezone"`
+	Status         string     `json:"status"`
+	NextRunAt      *time.Time `json:"next_run_at"`
+	EditRevision   int64      `json:"edit_revision"`
+}
+
+func (q *Queries) GetPrivateInventoryItem(ctx context.Context, arg GetPrivateInventoryItemParams) (GetPrivateInventoryItemRow, error) {
+	row := q.db.QueryRow(ctx, getPrivateInventoryItem,
+		arg.ID,
+		arg.Binding,
+		arg.Workspace,
+		arg.Agent,
+	)
+	var i GetPrivateInventoryItemRow
+	err := row.Scan(
+		&i.ID,
+		&i.PrivateBinding,
+		&i.Name,
+		&i.Cron,
+		&i.Timezone,
+		&i.Status,
+		&i.NextRunAt,
+		&i.EditRevision,
+	)
+	return i, err
+}
+
+const getPrivateInventoryRevision = `-- name: GetPrivateInventoryRevision :one
+SELECT encode(sha256(convert_to(COALESCE(string_agg(id::text || ':' || edit_revision::text, ',' ORDER BY id), ''), 'UTF8')), 'hex')::text
+FROM schedules WHERE private_binding IS NOT NULL AND private_workspace = $1 AND private_agent = $2 AND deleted_at IS NULL
+`
+
+type GetPrivateInventoryRevisionParams struct {
+	Workspace *string `json:"workspace"`
+	Agent     *string `json:"agent"`
+}
+
+func (q *Queries) GetPrivateInventoryRevision(ctx context.Context, arg GetPrivateInventoryRevisionParams) (string, error) {
+	row := q.db.QueryRow(ctx, getPrivateInventoryRevision, arg.Workspace, arg.Agent)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getPrivateReceipt = `-- name: GetPrivateReceipt :one
 SELECT r.operation, r.key, r.binding_id, r.schedule_id, r.fingerprint, r.epoch_binding, r.applied_revision FROM private_schedule_receipts r JOIN schedules s ON s.id = r.schedule_id
 WHERE r.operation = $1 AND r.binding_id = $2 AND r.key = $3
@@ -325,7 +386,7 @@ func (q *Queries) ListPrivateOccurrences(ctx context.Context, arg ListPrivateOcc
 }
 
 const listPrivateSchedules = `-- name: ListPrivateSchedules :many
-SELECT id, private_binding, name, status, next_run_at, edit_revision FROM schedules
+SELECT id, private_binding, name, cron, timezone, status, next_run_at, edit_revision FROM schedules
 WHERE private_binding IS NOT NULL AND private_workspace = $1 AND private_agent = $2
   AND deleted_at IS NULL AND (NOT $3::boolean OR id > $4::uuid)
 ORDER BY id LIMIT $5::int
@@ -343,6 +404,8 @@ type ListPrivateSchedulesRow struct {
 	ID             uuid.UUID  `json:"id"`
 	PrivateBinding *uuid.UUID `json:"private_binding"`
 	Name           string     `json:"name"`
+	Cron           string     `json:"cron"`
+	Timezone       string     `json:"timezone"`
 	Status         string     `json:"status"`
 	NextRunAt      *time.Time `json:"next_run_at"`
 	EditRevision   int64      `json:"edit_revision"`
@@ -367,6 +430,8 @@ func (q *Queries) ListPrivateSchedules(ctx context.Context, arg ListPrivateSched
 			&i.ID,
 			&i.PrivateBinding,
 			&i.Name,
+			&i.Cron,
+			&i.Timezone,
 			&i.Status,
 			&i.NextRunAt,
 			&i.EditRevision,
