@@ -14,7 +14,23 @@ import (
 )
 
 func occurrence(row db.ScheduleOccurrence) schedule.Occurrence {
-	return schedule.Occurrence{ID: row.ID, ScheduleID: row.ScheduleID, ScheduledAt: row.ScheduledAt, State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, SessionID: row.SessionID, RunID: row.RunID, RunStatus: row.RunStatus, ObservedAt: row.ObservedAt, ExecutionStartedAt: row.ExecutionStartedAt, FinishedAt: row.FinishedAt, RunErrorCode: row.RunErrorCode, SyncErrorCode: row.SyncErrorCode, ErrorCode: row.ErrorCode, Attempts: row.Attempts, NextAttemptAt: row.NextAttemptAt}
+	view := schedule.Occurrence{ID: row.ID, ScheduleID: row.ScheduleID, ScheduledAt: row.ScheduledAt, State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, SessionID: row.SessionID, RunID: row.RunID, RunStatus: row.RunStatus, ObservedAt: row.ObservedAt, ExecutionStartedAt: row.ExecutionStartedAt, FinishedAt: row.FinishedAt, RunErrorCode: row.RunErrorCode, SyncErrorCode: row.SyncErrorCode, ErrorCode: row.ErrorCode, Attempts: row.Attempts, NextAttemptAt: row.NextAttemptAt}
+	if row.PrivateDispatch {
+		view.SessionID, view.RunID = nil, nil
+		view.PrivateDispatch = true
+		switch row.State {
+		case "private_pending":
+			view.State, view.NextAttemptAt = "pending", row.PrivateRetryAt
+		case "private_dispatching":
+			view.State, view.NextAttemptAt = "dispatching", row.PrivateRetryAt
+		case "private_accepted":
+			view.State, view.NextAttemptAt = "accepted", row.PrivateRetryAt
+		}
+		if row.PrivateDispatchAttempted {
+			view.Attempts = 1
+		}
+	}
+	return view
 }
 func summary(ctx context.Context, q *db.Queries, s *schedule.Schedule) error {
 	row, err := q.LastOccurrence(ctx, s.ID)

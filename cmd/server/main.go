@@ -20,6 +20,7 @@ import (
 	"github.com/orpheus-agents/orpheus-space/internal/core"
 	"github.com/orpheus-agents/orpheus-space/internal/httpserver"
 	"github.com/orpheus-agents/orpheus-space/internal/migrate"
+	"github.com/orpheus-agents/orpheus-space/internal/occurrenceauth"
 	"github.com/orpheus-agents/orpheus-space/internal/store"
 	"github.com/orpheus-agents/orpheus-space/internal/worker"
 )
@@ -208,7 +209,16 @@ func runWorker(ctx context.Context, cfg config.Config) (result error) {
 	if err != nil {
 		return fail("core_client", "cannot initialize core client", err)
 	}
-	w := &worker.Worker{Store: &store.Store{Pool: pool}, Core: client, Build: worker.Builder(cfg), Poll: cfg.WorkerPoll}
+	var admission *occurrenceauth.Registry
+	if path := os.Getenv("ORPHEUS_OCCURRENCE_PROVISIONING_FILE"); path != "" {
+		// A corrupt inventory must not stop unrelated legacy schedules. Its
+		// protected schedules remain fenced by the independently enrolled DB rows.
+		admission, err = occurrenceauth.LoadRegistry(path)
+		if err != nil {
+			slog.Warn("protected occurrence provisioning unavailable", "reason", "invalid_private_inventory")
+		}
+	}
+	w := &worker.Worker{Store: &store.Store{Pool: pool}, Core: client, Admission: admission, Build: worker.Builder(cfg), BuildProtected: worker.AuthenticatedBuilder(cfg, admission), Poll: cfg.WorkerPoll}
 	workerCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	listener, err := net.Listen("tcp", cfg.SystemAddress)
