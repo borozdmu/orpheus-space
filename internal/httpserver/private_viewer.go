@@ -225,7 +225,7 @@ func (v privateViewerHTTP) observe(w http.ResponseWriter, r *http.Request, scope
 		return
 	}
 	var observation store.PrivateViewerObservation
-	if err := v.storage.InspectPrivateViewer(r.Context(), scope, id, v.epoch, func(current store.PrivateViewerObservation, _ store.PrivateViewerCard) error {
+	if err := v.storage.InspectPrivateViewer(r.Context(), scope, id, v.epoch, false, func(current store.PrivateViewerObservation, _ store.PrivateViewerCard) error {
 		observation = current
 		return nil
 	}); err != nil {
@@ -237,6 +237,11 @@ func (v privateViewerHTTP) observe(w http.ResponseWriter, r *http.Request, scope
 
 func (v privateViewerHTTP) read(w http.ResponseWriter, r *http.Request, peer viewerPeer, scope store.PrivateScope, id uuid.UUID) {
 	if singleHeader(r, "Content-Type") != "application/json" {
+		privateError(w, viewerDenied())
+		return
+	}
+	includeModel := r.Header.Values("Schedule-Include-Model")
+	if len(includeModel) != 0 && (len(includeModel) != 1 || includeModel[0] != "1") {
 		privateError(w, viewerDenied())
 		return
 	}
@@ -263,7 +268,7 @@ func (v privateViewerHTTP) read(w http.ResponseWriter, r *http.Request, peer vie
 		PromptDigest string    `json:"promptDigest"`
 		store.PrivateViewerCard
 	}{Schema: "space-private-viewer-read.v1"}
-	if err := v.storage.InspectPrivateViewer(r.Context(), scope, id, v.epoch, func(current store.PrivateViewerObservation, card store.PrivateViewerCard) error {
+	if err := v.storage.InspectPrivateViewer(r.Context(), scope, id, v.epoch, len(includeModel) == 1, func(current store.PrivateViewerObservation, card store.PrivateViewerCard) error {
 		if !props.matches(current) {
 			return viewerDenied()
 		}

@@ -12,6 +12,30 @@ import (
 	"github.com/google/uuid"
 )
 
+const getPrivateViewerModel = `-- name: GetPrivateViewerModel :one
+SELECT model FROM schedules WHERE id = $1 AND private_binding = $2 AND private_workspace = $3 AND private_agent = $4
+  AND deleted_at IS NULL
+`
+
+type GetPrivateViewerModelParams struct {
+	ID        uuid.UUID  `json:"id"`
+	Binding   *uuid.UUID `json:"binding"`
+	Workspace *string    `json:"workspace"`
+	Agent     *string    `json:"agent"`
+}
+
+func (q *Queries) GetPrivateViewerModel(ctx context.Context, arg GetPrivateViewerModelParams) (*string, error) {
+	row := q.db.QueryRow(ctx, getPrivateViewerModel,
+		arg.ID,
+		arg.Binding,
+		arg.Workspace,
+		arg.Agent,
+	)
+	var model *string
+	err := row.Scan(&model)
+	return model, err
+}
+
 const getPrivateViewerReceipt = `-- name: GetPrivateViewerReceipt :one
 SELECT operation, key, fingerprint, epoch_binding FROM private_schedule_receipts
 WHERE schedule_id = $1 AND binding_id = $2 AND applied_revision = $3

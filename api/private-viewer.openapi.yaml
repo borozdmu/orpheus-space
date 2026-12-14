@@ -31,6 +31,11 @@ paths:
       - $ref: './private-schedules.openapi.yaml#/components/parameters/Binding'
     post:
       operationId: readPrivateSchedulePrompt
+      parameters:
+        - name: Schedule-Include-Model
+          in: header
+          description: Request the revision-bound nullable model on the authorized response. Absent preserves the original response fields.
+          schema: {type: string, const: '1'}
       description: Return the exact current prompt only to an enrolled cabinet reader with a valid Provider viewer-read permit for this audience and committed revision. Request body maximum 16 KiB.
       requestBody:
         required: true
@@ -89,3 +94,4 @@ components:
         timezone: {type: string}
         status: {type: string, enum: [active, paused]}
         nextRunAt: {type: [string, 'null'], format: date-time}
+        model: {type: [string, 'null'], description: Present only with Schedule-Include-Model. Null means use the existing profile default.}

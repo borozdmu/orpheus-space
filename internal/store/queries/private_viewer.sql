@@ -6,3 +6,7 @@ WHERE id = @id AND private_binding = @binding AND private_workspace = @workspace
 -- name: GetPrivateViewerReceipt :one
 SELECT operation, key, fingerprint, epoch_binding FROM private_schedule_receipts
 WHERE schedule_id = @id AND binding_id = @binding AND applied_revision = @revision;
+
+-- name: GetPrivateViewerModel :one
+SELECT model FROM schedules WHERE id = @id AND private_binding = @binding AND private_workspace = @workspace AND private_agent = @agent
+  AND deleted_at IS NULL;

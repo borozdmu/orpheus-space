@@ -50,7 +50,7 @@ func TestPrivateViewerProviderInterop(t *testing.T) {
 		"schedules": "SELECT, INSERT, UPDATE", "private_schedule_receipts": "SELECT, INSERT",
 	}), Catalog: testutil.Catalog{}, DefaultProfile: "default", DefaultTemplate: "sandbox"}
 	view := store.Store{Pool: privateRole(t, admin, store.PrivateViewerRole, map[string]string{
-		"schedules":                 "SELECT (id, name, prompt, cron, timezone, status, next_run_at, owner_email, edit_revision, private_binding, private_workspace, private_agent, deleted_at), UPDATE (id)",
+		"schedules":                 "SELECT (id, name, prompt, cron, timezone, status, next_run_at, model, owner_email, edit_revision, private_binding, private_workspace, private_agent, deleted_at), UPDATE (id)",
 		"private_schedule_receipts": "SELECT",
 	})}
 	if err := view.CheckPrivateViewerRole(t.Context()); err != nil {
@@ -59,8 +59,9 @@ func TestPrivateViewerProviderInterop(t *testing.T) {
 	scope := store.PrivateScope{Workspace: uuid.NewString(), Agent: "test.gen7", Binding: uuid.New()}
 	spaceEpoch, providerEpoch := uuid.NewString(), uuid.NewString()
 	prompt := " \n  Привет, 世界 · cafe\u0301 🦀\n\t"
+	const model = "provider/approved-model.fixture"
 	s, revision, err := mgmt.CreatePrivate(t.Context(), scope, schedule.Input{
-		Name: "Synthetic private fixture", Prompt: prompt, Status: "paused", SessionMode: "new", Timezone: "UTC", Cron: "* * * * *", OwnerEmail: new("fixture@example.com"),
+		Name: "Synthetic private fixture", Prompt: prompt, Status: "paused", SessionMode: "new", Timezone: "UTC", Cron: "* * * * *", OwnerEmail: new("fixture@example.com"), Model: new(model),
 	}, uuid.New(), spaceEpoch)
 	if err != nil {
 		t.Fatal(err)
@@ -140,14 +141,6 @@ func TestPrivateViewerProviderInterop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(t.Context(), "POST", actual.URL+viewerPath+s.ID.String()+"/read", bytes.NewReader(read))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Schedule-Workspace", scope.Workspace)
-	request.Header.Set("Schedule-Agent", scope.Agent)
-	request.Header.Set("Schedule-Binding", scope.Binding.String())
 	trust := x509.NewCertPool()
 	trust.AddCert(ca)
 	transport := &http.Transport{TLSClientConfig: &tls.Config{ServerName: dns, RootCAs: trust, MinVersion: tls.VersionTLS13,
@@ -160,15 +153,34 @@ func TestPrivateViewerProviderInterop(t *testing.T) {
 		Certificates: []tls.Certificate{{Certificate: [][]byte{reader.Raw}, PrivateKey: readerKey, Leaf: reader}}}}
 	defer transport.CloseIdleConnections()
 	client := http.Client{Timeout: 5 * time.Second, Transport: transport}
-	response, err := client.Do(request)
-	if err != nil {
-		t.Fatal(err)
+	for _, includeModel := range []bool{false, true} {
+		request, err := http.NewRequestWithContext(t.Context(), "POST", actual.URL+viewerPath+s.ID.String()+"/read", bytes.NewReader(read))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Schedule-Workspace", scope.Workspace)
+		request.Header.Set("Schedule-Agent", scope.Agent)
+		request.Header.Set("Schedule-Binding", scope.Binding.String())
+		if includeModel {
+			request.Header.Set("Schedule-Include-Model", "1")
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply map[string]any
+		decodeErr := json.NewDecoder(response.Body).Decode(&reply)
+		_ = response.Body.Close()
+		if decodeErr != nil || response.StatusCode != 200 || reply["schema"] != "space-private-viewer-read.v1" || reply["scheduleId"] != s.ID.String() || reply["revision"] != approved.Revision || reply["promptDigest"] != approved.PromptDigest || reply["prompt"] != prompt {
+			t.Fatal("Space failed to disclose exact prompt on Provider-signed native token", response.StatusCode, decodeErr)
+		}
+		value, present := reply["model"]
+		if includeModel != present || (present && value != model) {
+			t.Fatal("unexpected model field under authorization", includeModel, value, present)
+		}
 	}
-	defer func() { _ = response.Body.Close() }()
-	var reply struct{ Schema, ScheduleID, Revision, PromptDigest, Prompt string }
-	if err := json.NewDecoder(response.Body).Decode(&reply); err != nil || response.StatusCode != 200 || reply.Schema != "space-private-viewer-read.v1" || reply.ScheduleID != s.ID.String() || reply.Revision != approved.Revision || reply.PromptDigest != approved.PromptDigest || reply.Prompt != prompt {
-		t.Fatal("Space failed to disclose exact prompt on Provider-signed native token", response.StatusCode, err)
-	}
+
 }
 
 func interopCert(t *testing.T, serial int64, dns string, usage *x509.ExtKeyUsage, issuer *x509.Certificate, issuerKey ed25519.PrivateKey) (*x509.Certificate, ed25519.PrivateKey) {
