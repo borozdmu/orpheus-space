@@ -3,6 +3,7 @@ package occurrenceauth
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net"
@@ -13,15 +14,34 @@ import (
 	"github.com/google/uuid"
 )
 
-func privateClient(path string) *http.Client {
+func privateClient(path string, config *tls.Config) *http.Client {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
 	transport := &http.Transport{
-		MaxConnsPerHost: 8,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		Protocols: protocols, DisableKeepAlives: true, MaxConnsPerHost: 8,
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, ErrUnavailable },
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if network != "tcp" || addr != net.JoinHostPort(config.ServerName, "443") {
+				return nil, ErrUnavailable
+			}
 			info, err := os.Lstat(path)
 			if err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm()&0007 != 0 {
 				return nil, ErrUnavailable
 			}
-			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+			handshake, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			raw, err := (&net.Dialer{}).DialContext(handshake, "unix", path)
+			if err != nil {
+				return nil, ErrUnavailable
+			}
+			conn := tls.Client(raw, config)
+			// net/http receives a connection only after exact server pin, chain,
+			// SNI and ALPN validation. It cannot write headers or body earlier.
+			if err = conn.HandshakeContext(handshake); err != nil {
+				_ = raw.Close()
+				return nil, ErrUnavailable
+			}
+			return conn, nil
 		},
 	}
 	return &http.Client{Transport: transport, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -82,7 +102,12 @@ func (r *Registry) Send(ctx context.Context, in Intent, receipt SignedIntent, bo
 }
 
 func exchange(ctx context.Context, t tenant, path string, raw []byte) ([]byte, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://occurrence-core"+path, bytes.NewReader(raw))
+	switch path {
+	case dispatchPath, reconcilePath, statusPath, "/internal/v1/schedule-occurrences/cancel":
+	default:
+		return nil, "", ErrUnavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+t.serverName+path, bytes.NewReader(raw))
 	if err != nil {
 		return nil, "", ErrUnavailable
 	}

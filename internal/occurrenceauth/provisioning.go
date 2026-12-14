@@ -31,6 +31,7 @@ func (e *enrollmentSpec) UnmarshalJSON(raw []byte) error {
 }
 
 type tenantSpec struct {
+	tlsFiles
 	TenantID          string           `json:"tenant_id"`
 	KeyID             string           `json:"key_id"`
 	SpaceDeploymentID uuid.UUID        `json:"space_deployment_id"`
@@ -47,6 +48,7 @@ type tenant struct {
 	SpaceDeploymentID, DispatchEpoch   uuid.UUID
 	intentKey, requestKey, responseKey [32]byte
 	client                             *http.Client
+	serverName                         string
 }
 
 type enrollment struct {
@@ -78,7 +80,21 @@ func absoluteCanonicalPath(path string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path
 }
 
+func ownerOnlyCredential(info os.FileInfo) bool {
+	return trustedOwner(info) && (info.Mode().Perm() == 0400 || info.Mode().Perm() == 0600)
+}
+
+func tlsKeyOwnerMode(uid, gid uint32, mode os.FileMode, workerUID, workerGID uint32) bool {
+	return ((uid == 0 || uid == workerUID) && (mode == 0400 || mode == 0600)) || (uid == 0 && workerGID != 0 && gid == workerGID && mode == 0440)
+}
+
 func readProtected(path string, limit int64) ([]byte, error) {
+	return readCredential(path, limit, func(_ *os.File, info os.FileInfo) bool { return ownerOnlyCredential(info) })
+}
+
+func readTLSKey(path string) ([]byte, error) { return readCredential(path, 64*1024, protectedTLSKey) }
+
+func readCredential(path string, limit int64, permission func(*os.File, os.FileInfo) bool) ([]byte, error) {
 	if !absoluteCanonicalPath(path) || !protectedDirectory(filepath.Dir(path)) {
 		return nil, errInvalid
 	}
@@ -88,7 +104,7 @@ func readProtected(path string, limit int64) ([]byte, error) {
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || !trustedOwner(info) || (info.Mode().Perm() != 0400 && info.Mode().Perm() != 0600) || info.Size() > limit {
+	if err != nil || !info.Mode().IsRegular() || !permission(f, info) || info.Size() > limit {
 		return nil, errInvalid
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
@@ -154,13 +170,25 @@ func LoadRegistry(path string) (*Registry, error) {
 	}
 	r := &Registry{schedules: map[uuid.UUID]enrollment{}}
 	usedSockets, usedIDs := map[string]bool{}, map[string]bool{}
-	usedSecrets := map[[32]byte]bool{}
+	usedSecrets, usedTLSKeys := map[[32]byte]bool{}, map[[32]byte]bool{}
+	usedTLSNames := map[string]bool{}
 	for _, spec := range inventory.Tenants {
 		if !atom.MatchString(spec.TenantID) || !atom.MatchString(spec.KeyID) || !v4(spec.SpaceDeploymentID) || spec.DispatchEpoch == uuid.Nil || !absoluteCanonicalPath(spec.SocketPath) || !protectedDirectory(filepath.Dir(spec.SocketPath)) || usedSockets[spec.SocketPath] || usedIDs[spec.TenantID] || len(spec.Schedules) == 0 {
 			return nil, invalid
 		}
 		usedIDs[spec.TenantID], usedSockets[spec.SocketPath] = true, true
-		t := tenant{TenantID: spec.TenantID, KeyID: spec.KeyID, SpaceDeploymentID: spec.SpaceDeploymentID, DispatchEpoch: spec.DispatchEpoch, client: privateClient(spec.SocketPath)}
+		tlsConfig, keys, e := loadClientTLS(spec.tlsFiles)
+		if e != nil || usedTLSNames[spec.ServerName] || usedTLSNames[spec.ClientName] {
+			return nil, invalid
+		}
+		usedTLSNames[spec.ServerName], usedTLSNames[spec.ClientName] = true, true
+		for _, key := range keys {
+			if usedTLSKeys[key] {
+				return nil, invalid
+			}
+			usedTLSKeys[key] = true
+		}
+		t := tenant{TenantID: spec.TenantID, KeyID: spec.KeyID, SpaceDeploymentID: spec.SpaceDeploymentID, DispatchEpoch: spec.DispatchEpoch, client: privateClient(spec.SocketPath, tlsConfig), serverName: spec.ServerName}
 		for _, key := range []struct {
 			file string
 			dest *[32]byte

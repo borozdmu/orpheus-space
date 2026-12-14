@@ -3,7 +3,7 @@
   "info": {
     "title": "Private Scheduled Occurrence Admission",
     "version": "1.0.0",
-    "description": "Unix socket only. Exact raw-byte MAC framing and ledger invariants are specified in docs/occurrence-admission.md. The decoded intent is the Intent schema."
+    "description": "HTTPS over a dedicated Unix socket only. TLS 1.3 with exact pinned client and server leaf certificates and ALPN http/1.1 completes before HTTP. No plaintext fallback. Exact raw-byte MAC framing and ledger invariants are specified in docs/occurrence-admission.md. The decoded intent is the Intent schema."
   },
   "paths": {
     "/internal/v1/schedule-occurrences/dispatch": {

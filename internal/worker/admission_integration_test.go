@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +30,7 @@ import (
 	"github.com/orpheus-agents/orpheus-space/internal/schedule"
 	"github.com/orpheus-agents/orpheus-space/internal/store"
 	"github.com/orpheus-agents/orpheus-space/internal/store/db"
+	"github.com/orpheus-agents/orpheus-space/internal/testutil/occurrencetls"
 	coreapi "github.com/orpheus-agents/orpheus/client"
 )
 
@@ -263,8 +266,12 @@ func addAdmissionPeer(t *testing.T, f *coreFixture, task schedule.Schedule, tena
 		fixtureWriteFile(t, fp, []byte(*k.value))
 		spec[k.name+"_key_file"] = fp
 	}
-	server := &http.Server{Handler: p, ReadHeaderTimeout: 2 * time.Second}
-	go func() { _ = server.Serve(l) }()
+	credentials := occurrencetls.New(t, dir, tenant)
+	spec["tls_server_name"], spec["tls_client_name"] = credentials.ServerName, credentials.ClientName
+	spec["tls_ca_file"], spec["tls_server_cert_file"] = credentials.CAFile, credentials.ServerCertFile
+	spec["tls_client_cert_file"], spec["tls_client_key_file"] = credentials.ClientCertFile, credentials.ClientKeyFile
+	server := &http.Server{Handler: p, ReadHeaderTimeout: 2 * time.Second, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)}
+	go func() { _ = server.Serve(tls.NewListener(l, credentials.ServerTLS)) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return p, spec
 }
