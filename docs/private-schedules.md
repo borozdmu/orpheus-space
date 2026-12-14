@@ -1,5 +1,24 @@
 # Private schedules (opt-in, gateway only)
 
+## Отдельный читатель квитанций
+
+Опциональный peer чтения включается только совместным заданием
+`ORPHEUS_PRIVATE_RECEIPT_READER_PINS` (JSON: SPKI → workspace) и
+`ORPHEUS_PRIVATE_RECEIPT_READER_DATABASE_URL`. Его ключ нельзя одновременно
+использовать как gateway key. Разрешены только POST проверки create-receipt и
+GET точной карточки; выбор workspace, agent и binding проверяется как обычно.
+Существующие gateway peers и их права не меняются.
+
+После миграции 18 оператор отдельно создаёт непривилегированный login
+`space_private_receipt_reader` с SELECT на `schedules` и
+`private_schedule_receipts`, без остальных прав и без доступа к sequences.
+Приложение отказывает при лишних правах в текущей схеме, standby или
+несовпадении identity БД; каждый reader acquire повторно сверяет физическую
+identity. Эти проверки не заменяют аудит прав в остальных схемах, функций,
+а также внешний fence и ротацию эпохи при restore. Работа через pooler или
+failover без проверки этих условий к выпуску не готова. Получение
+`pg_control_system()` проверено на PostgreSQL 16, другие версии не подтверждены.
+
 Private schedules have an immutable `(workspace, agent generation, binding UUID, owner, profile, template, services, session mode)` and start paused. They are never public Space schedules. Public API keys, SAML users and SAML admins cannot enumerate, read, edit or delete one, or read its history or results. The legacy portal and existing schedule semantics are unchanged. This API is not the admin cabinet or a browser interface.
 
 ## Transport and authorization
