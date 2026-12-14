@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: e1ce806058e3eeb5a60c90f3b738120862299e65
+          ref: d0418250a8cd82cf5a9dde131decaf4c2f6cbe19
           path: core
           persist-credentials: false
       - name: Require disposable hosted runner
@@ -30,17 +30,17 @@ jobs:
         env:
           POSTGRES_USER: synthetic
           POSTGRES_PASSWORD: synthetic-only
-          POSTGRES_DB: synthetic
+          POSTGRES_DB: orpheus_test
         ports:
           - 55432:5432
         options: >-
-          --health-cmd "pg_isready -U synthetic -d synthetic"
+          --health-cmd "pg_isready -U synthetic -d orpheus_test"
           --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: e1ce806058e3eeb5a60c90f3b738120862299e65
+          ref: d0418250a8cd82cf5a9dde131decaf4c2f6cbe19
           path: core
           persist-credentials: false
       - uses: actions/setup-go@v6
@@ -57,7 +57,7 @@ jobs:
       - name: Run mandatory protected-file and PostgreSQL tests
         working-directory: core
         env:
-          TEST_DATABASE_URL: postgres://synthetic:synthetic-only@127.0.0.1:55432/synthetic?sslmode=disable
+          TEST_DATABASE_URL: postgres://synthetic:synthetic-only@127.0.0.1:55432/orpheus_test
         run: |
           set -euo pipefail
           test "$ORPHEUS_TEST_SCHEDULE_ANCHOR" = 1
@@ -92,4 +92,20 @@ jobs:
               if 'pass' not in actions or 'skip' in all_actions or 'fail' in all_actions:
                   raise SystemExit('required test or subtest did not pass: ' + test)
               print('Required test passed:', test)
+          PY
+      - name: Verify inherited socket, mTLS and signed authority
+        working-directory: core
+        env:
+          TEST_DATABASE_URL: postgres://synthetic:synthetic-only@127.0.0.1:55432/orpheus_test
+        run: |
+          set -euo pipefail
+          bash scripts/test-run-authority-fixture.sh | tee "$RUNNER_TEMP/authority-fixture.log"
+          python3 - "$RUNNER_TEMP/authority-fixture.log" <<'PY'
+          import pathlib, sys
+          log = pathlib.Path(sys.argv[1]).read_text()
+          for name in ('TestRunAuthorityLinuxActivation', 'TestRunAuthorityLinuxMutualTLS', 'TestRunAuthorityLinuxSignedPostgres'):
+              if ('--- PASS: ' + name) not in log or ('--- SKIP: ' + name) in log or ('--- FAIL: ' + name) in log:
+                  raise SystemExit('required test did not pass: ' + name)
+          if '--- SKIP:' in log or '--- FAIL:' in log:
+              raise SystemExit('protected socket fixture has a skipped or failed subtest')
           PY
