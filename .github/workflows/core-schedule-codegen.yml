@@ -16,15 +16,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: 51bcf131be612e027b0d24308dfac27ae36bf2cc
+          ref: 7cb805ea0f12f4c4129cdde7e656e881b13c2279
           path: core
           persist-credentials: false
       - name: Verify frozen API source
         working-directory: core
         run: |
-          test "$(git rev-parse HEAD)" = 51bcf131be612e027b0d24308dfac27ae36bf2cc
-          echo '5749cff33fccc85da22445db564dcc5f4dbf53dd403c37994d09ed5c21604013  internal/store/queries/service_credentials.sql' | sha256sum -c -
-          sha256sum internal/store/queries/service_credentials.sql > generated-api-sha256.txt
+          test "$(git rev-parse HEAD)" = 7cb805ea0f12f4c4129cdde7e656e881b13c2279
+          echo '04cfccd84751c0e206a9397d6c4caf89bfca07db4bb221ffe9b9703ae24acbca  internal/store/queries/service_credentials.sql' | sha256sum -c -
+          echo '05b4596e2b3706b23fc084abf35efc3ac3e2101a64474d7c7289f2f646c730cb  migrations/00031_credential_revocation_backoff.sql' | sha256sum -c -
+          sha256sum internal/store/queries/service_credentials.sql migrations/00031_credential_revocation_backoff.sql > generated-api-sha256.txt
       - name: Generate API and database bindings
         working-directory: core
         run: make generate
