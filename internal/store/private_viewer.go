@@ -37,6 +37,7 @@ type PrivateViewerCard struct {
 	Timezone  string     `json:"timezone"`
 	Status    string     `json:"status"`
 	NextRunAt *time.Time `json:"nextRunAt"`
+	Model     **string   `json:"model,omitempty"`
 }
 
 func viewerDigest(raw string) string {
@@ -54,14 +55,15 @@ func currentViewerEvidence(id, binding uuid.UUID, revision int64, receipt db.Get
 // InspectPrivateViewer linearizes a current observation/read against the same
 // schedule lock used by the private edit transaction. The caller authorizes any
 // release of the prompt before leaving this callback. It is not a history read.
-func (s *Store) InspectPrivateViewer(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch string, inspect func(PrivateViewerObservation, PrivateViewerCard) error) error {
+func (s *Store) InspectPrivateViewer(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch string, includeModel bool, inspect func(PrivateViewerObservation, PrivateViewerCard) error) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	q := db.New(tx)
-	row, err := q.LockPrivateViewerSchedule(ctx, db.LockPrivateViewerScheduleParams{ID: id, Binding: &scope.Binding, Workspace: &scope.Workspace, Agent: &scope.Agent})
+	selector := db.LockPrivateViewerScheduleParams{ID: id, Binding: &scope.Binding, Workspace: &scope.Workspace, Agent: &scope.Agent}
+	row, err := q.LockPrivateViewerSchedule(ctx, selector)
 	if err != nil {
 		return missing(err)
 	}
@@ -77,7 +79,15 @@ func (s *Store) InspectPrivateViewer(ctx context.Context, scope PrivateScope, id
 		ScheduleID: id, Revision: Revision(epoch, id, row.EditRevision), PromptDigest: viewerDigest(row.Prompt), OwnerDigest: viewerDigest(*row.OwnerEmail),
 		SpaceEpoch: epoch, CommitEvidenceDigest: currentViewerEvidence(id, scope.Binding, row.EditRevision, receipt),
 	}
-	if err := inspect(current, PrivateViewerCard{Name: row.Name, Prompt: row.Prompt, Cron: row.Cron, Timezone: row.Timezone, Status: row.Status, NextRunAt: row.NextRunAt}); err != nil {
+	card := PrivateViewerCard{Name: row.Name, Prompt: row.Prompt, Cron: row.Cron, Timezone: row.Timezone, Status: row.Status, NextRunAt: row.NextRunAt}
+	if includeModel {
+		model, err := q.GetPrivateViewerModel(ctx, db.GetPrivateViewerModelParams(selector))
+		if err != nil {
+			return err
+		}
+		card.Model = &model // A nil model still encodes as explicit null when requested.
+	}
+	if err := inspect(current, card); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
