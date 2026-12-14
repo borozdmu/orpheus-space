@@ -16,9 +16,15 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
+        - name: If-Schedule-Inventory-Revision
+          in: header
+          schema: {type: string, pattern: '^[a-f0-9]{64}$'}
       responses:
         '200':
           description: A page of scoped metadata.
+          headers:
+            Schedule-Inventory-Revision:
+              schema: {type: string, pattern: '^[a-f0-9]{64}$'}
           content:
             application/json:
               schema:
@@ -72,6 +78,22 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/Schedule'
+        default:
+          $ref: '#/components/responses/Error'
+  /internal/v1/private-schedules/{id}/metadata:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+    get:
+      operationId: getPrivateScheduleMetadata
+      responses:
+        '200':
+          description: Exact scoped metadata without the prompt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InventoryItem'}
         default:
           $ref: '#/components/responses/Error'
   /internal/v1/private-schedules/create-receipt:
@@ -254,17 +276,20 @@ components:
       properties:
         items:
           type: array
-          items:
-            type: object
-            required: [id, binding_id, name, status, next_run_at, revision]
-            properties:
-              id: {$ref: '#/components/schemas/UUID'}
-              binding_id: {$ref: '#/components/schemas/UUID'}
-              name: {type: string}
-              status: {type: string, enum: [active, paused]}
-              next_run_at: {type: [string, 'null'], format: date-time}
-              revision: {$ref: '#/components/schemas/Revision'}
+          items: {$ref: '#/components/schemas/InventoryItem'}
         next_cursor: {type: [string, 'null']}
+    InventoryItem:
+      type: object
+      required: [id, binding_id, name, cron, timezone, status, next_run_at, revision]
+      properties:
+        id: {$ref: '#/components/schemas/UUID'}
+        binding_id: {$ref: '#/components/schemas/UUID'}
+        name: {type: string}
+        cron: {type: string}
+        timezone: {type: string}
+        status: {type: string, enum: [active, paused]}
+        next_run_at: {type: [string, 'null'], format: date-time}
+        revision: {$ref: '#/components/schemas/Revision'}
     Receipt:
       type: object
       additionalProperties: false

@@ -35,7 +35,7 @@ INSERT INTO schedule_occurrences(id,sequence,schedule_id,scheduled_at,state,crea
 VALUES ($1,nextval('private_occurrence_sequence'),$2,$3,$4,$5,$5,$6,$7,$8) RETURNING *;
 
 -- name: ListPrivateSchedules :many
-SELECT id, private_binding, name, status, next_run_at, edit_revision FROM schedules
+SELECT id, private_binding, name, cron, timezone, status, next_run_at, edit_revision FROM schedules
 WHERE private_binding IS NOT NULL AND private_workspace = @workspace AND private_agent = @agent
   AND deleted_at IS NULL AND (NOT @has_position::boolean OR id > @position::uuid)
 ORDER BY id LIMIT @page_limit::int;
@@ -44,3 +44,11 @@ ORDER BY id LIMIT @page_limit::int;
 SELECT * FROM schedule_occurrences WHERE schedule_id = @schedule_id
  AND (NOT @has_position::boolean OR (scheduled_at,id) < (@position_time::timestamptz,@position_id::uuid))
  ORDER BY scheduled_at DESC,id DESC LIMIT @page_limit::int;
+
+-- name: GetPrivateInventoryItem :one
+SELECT id, private_binding, name, cron, timezone, status, next_run_at, edit_revision FROM schedules
+WHERE id = @id AND private_binding = @binding AND private_workspace = @workspace AND private_agent = @agent AND deleted_at IS NULL;
+
+-- name: GetPrivateInventoryRevision :one
+SELECT encode(sha256(convert_to(COALESCE(string_agg(id::text || ':' || edit_revision::text, ',' ORDER BY id), ''), 'UTF8')), 'hex')::text
+FROM schedules WHERE private_binding IS NOT NULL AND private_workspace = @workspace AND private_agent = @agent AND deleted_at IS NULL;

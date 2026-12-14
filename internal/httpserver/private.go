@@ -104,6 +104,7 @@ func PrivateHandler(storage *store.Store, epoch string, peers *PrivatePeers, cor
 	mux.HandleFunc("POST "+privatePath, p.route(p.create, true))
 	mux.HandleFunc("GET "+privatePath+"/create-receipt", p.route(p.receipt, true))
 	mux.HandleFunc("GET "+privatePath+"/{id}", p.route(p.read, false))
+	mux.HandleFunc("GET "+privatePath+"/{id}/metadata", p.route(p.metadata, false))
 	mux.HandleFunc("PATCH "+privatePath+"/{id}", p.route(p.edit, true))
 	mux.HandleFunc("GET "+privatePath+"/{id}/edit-receipt", p.route(p.receipt, true))
 	mux.HandleFunc("GET "+privatePath+"/{id}/occurrences", p.route(p.history, false))
@@ -289,11 +290,17 @@ func (p privateHTTP) list(w http.ResponseWriter, r *http.Request) {
 		privateError(w, err)
 		return
 	}
-	items, next, err := p.store.ListPrivate(r.Context(), singleHeader(r, "Schedule-Workspace"), agent, p.epoch, limit, cursor)
+	expected := singleHeader(r, "If-Schedule-Inventory-Revision")
+	if len(r.Header.Values("If-Schedule-Inventory-Revision")) > 0 && !viewerHex(expected) {
+		privateError(w, schedule.InvalidAt("header", "If-Schedule-Inventory-Revision"))
+		return
+	}
+	items, next, generation, err := p.store.ListPrivate(r.Context(), singleHeader(r, "Schedule-Workspace"), agent, p.epoch, limit, cursor, expected)
 	if err != nil {
 		privateError(w, err)
 		return
 	}
+	w.Header().Set("Schedule-Inventory-Revision", generation)
 	privateJSON(w, http.StatusOK, struct {
 		Items []store.PrivateInventoryItem `json:"items"`
 		Next  *string                      `json:"next_cursor"`
@@ -326,6 +333,14 @@ func (p privateHTTP) result(w http.ResponseWriter, r *http.Request, a privateReq
 		return err
 	}
 	out, err := occurrenceResult(r.Context(), p.core, occ)
+	if err == nil {
+		privateJSON(w, http.StatusOK, out)
+	}
+	return err
+}
+
+func (p privateHTTP) metadata(w http.ResponseWriter, r *http.Request, a privateRequest) error {
+	out, err := p.store.GetPrivateInventoryItem(r.Context(), a.scope, a.id, p.epoch)
 	if err == nil {
 		privateJSON(w, http.StatusOK, out)
 	}
