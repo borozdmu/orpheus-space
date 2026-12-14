@@ -52,3 +52,13 @@ Install migration 16 before enabling the listener. Stop and drain the viewer, re
 ## Scoped inventory completeness
 
 The existing management listener's list and exact `/metadata` endpoint disclose `id`, `binding_id`, `name`, `cron`, `timezone`, `status`, `next_run_at`, and `revision`, never prompt bytes. The gateway must independently authorize each requested agent and each displayed item. Every list page returns `Schedule-Inventory-Revision`; its cursor is bound to the exact workspace, agent, epoch and revision digest. An intervening insert, edit or removal causes a `409 private_inventory_changed`, even for an insert sorting before the cursor. Discard that traversal and restart within the caller's retry budget. A fresh request with `If-Schedule-Inventory-Revision` (no cursor, `limit=1` is enough) rechecks the digest for the same agent after collecting the inventory. Worker-only next-run changes do not change this revision. A complete multi-agent registry additionally requires trusted enumeration of all applicable agent bindings, and consistent successful rechecks; the per-agent fence does not attest that external enumeration.
+
+## Reproduce the local cross-service fixture
+
+Use a disposable `TEST_DATABASE_URL` and a local Provider checkout at `0f85b5a9c888980b1aaf0748440809c0728fa268` with its test `.venv`. Export `TEST_PROVIDER_VIEWER_ROOT` as the absolute checkout path and run:
+
+```sh
+go test -race -tags integration,providerfixture -count=1 -run '^TestPrivateViewerProviderInterop$' ./internal/httpserver
+```
+
+This runs real Provider observation, preflight, Work-signature verification and permit issuance against Space's TLS listener and PostgreSQL state, then reads through a separate enrolled reader certificate. The Work session authority, Box provenance and root-owned file checks are synthetic in this isolated test; this is not production evidence. Neither process uses live credentials or a non-loopback target.

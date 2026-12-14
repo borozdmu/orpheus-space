@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +34,16 @@ func TestPrivateViewerProviderInterop(t *testing.T) {
 	providerRoot := os.Getenv("TEST_PROVIDER_VIEWER_ROOT")
 	if !filepath.IsAbs(providerRoot) {
 		t.Fatal("an absolute Provider fixture worktree is required")
+	}
+	const frozenProvider = "0f85b5a9c888980b1aaf0748440809c0728fa268"
+	git := exec.CommandContext(t.Context(), "git", "-C", providerRoot, "rev-parse", "HEAD")
+	revisionBytes, err := git.Output()
+	if err != nil || string(bytes.TrimSpace(revisionBytes)) != frozenProvider {
+		t.Fatal("Provider fixture checkout does not have the pinned revision", err)
+	}
+	git = exec.CommandContext(t.Context(), "git", "-C", providerRoot, "diff", "--quiet", "HEAD", "--", "src", "tests/private_viewer_space_driver.py")
+	if err := git.Run(); err != nil {
+		t.Fatal("Provider fixture source differs from the pinned revision", err)
 	}
 	admin := testutil.Database(t)
 	mgmt := store.Store{Pool: privateRole(t, admin, "space_private_api", map[string]string{
@@ -83,7 +94,6 @@ func TestPrivateViewerProviderInterop(t *testing.T) {
 	}
 	actual := httptest.NewUnstartedServer(PrivateViewerHandler(&view, spaceEpoch, peers))
 	actual.TLS = peers.TLS
-	actual.TLS.CurvePreferences = []tls.CurveID{tls.X25519}
 	actual.StartTLS()
 	t.Cleanup(actual.Close)
 	u, err := url.Parse(actual.URL)
@@ -103,21 +113,21 @@ func TestPrivateViewerProviderInterop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := json.Marshal(map[string]string{
+	args, err := json.Marshal(map[string]any{
 		"workspaceId": scope.Workspace, "agentGeneration": scope.Agent, "spaceBindingId": scope.Binding.String(), "scheduleId": s.ID.String(),
 		"spaceEpoch": spaceEpoch, "providerEpoch": providerEpoch, "providerSigningSeed": hex.EncodeToString(signer.Seed()), "url": "https://" + dns + ":" + u.Port(), "connectHost": "127.0.0.1",
 		"caFile": writePem("ca.pem", "CERTIFICATE", ca.Raw), "certFile": writePem("observer.pem", "CERTIFICATE", observer.Raw),
-		"keyFile": writePem("observer-key.pem", "PRIVATE KEY", keyBytes), "serverSpkiSha256": spki(server),
+		"keyFile": writePem("observer-key.pem", "PRIVATE KEY", keyBytes), "serverSpkiSha256": spki(server), "debugTLS": os.Getenv("TEST_PROVIDER_VIEWER_DEBUG") == "1",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), filepath.Join(providerRoot, ".venv", "bin", "python"), filepath.Join(providerRoot, "tests", "private_viewer_space_driver.py"))
-	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "PYTHONPATH="+filepath.Join(providerRoot, "src")+string(os.PathListSeparator)+filepath.Join(providerRoot, "client", "src")+string(os.PathListSeparator)+providerRoot)
+	cmd.Env = []string{"TZ=UTC", "PYTHONDONTWRITEBYTECODE=1", "PYTHONPATH=" + filepath.Join(providerRoot, "src")}
 	cmd.Stdin = bytes.NewReader(append(args, '\n'))
 	raw, err := cmd.Output()
 	if err != nil {
-		if exit, ok := err.(*exec.ExitError); ok {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 			t.Fatalf("Provider fixture failed: %v\n%s", err, exit.Stderr)
 		}
 		t.Fatal(err)
@@ -141,6 +151,12 @@ func TestPrivateViewerProviderInterop(t *testing.T) {
 	trust := x509.NewCertPool()
 	trust.AddCert(ca)
 	transport := &http.Transport{TLSClientConfig: &tls.Config{ServerName: dns, RootCAs: trust, MinVersion: tls.VersionTLS13,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 || spki(state.PeerCertificates[0]) != spki(server) {
+				return errors.New("fixture server pin did not match")
+			}
+			return nil
+		},
 		Certificates: []tls.Certificate{{Certificate: [][]byte{reader.Raw}, PrivateKey: readerKey, Leaf: reader}}}}
 	defer transport.CloseIdleConnections()
 	client := http.Client{Timeout: 5 * time.Second, Transport: transport}
@@ -161,7 +177,7 @@ func interopCert(t *testing.T, serial int64, dns string, usage *x509.ExtKeyUsage
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert := x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "Viewer synthetic fixture"},
+	cert := x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "Viewer synthetic fixture " + big.NewInt(serial).String()},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature}
 	if issuer == nil {
 		cert.IsCA, cert.BasicConstraintsValid = true, true
