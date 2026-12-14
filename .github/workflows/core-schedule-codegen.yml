@@ -16,15 +16,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: c4d38a3e5dade37b20edd1fab694eb9f6a16719e
+          ref: 339403430d576a5f0d91c8aa3c5ab095ae27219f
           path: core
           persist-credentials: false
       - name: Verify frozen API source
         working-directory: core
         run: |
-          test "$(git rev-parse HEAD)" = c4d38a3e5dade37b20edd1fab694eb9f6a16719e
-          echo 'fc1d3f65c95f71cc08c3df21fdc476e9136df8d222846b329b4498e9a7664ae4  api/run-authority.yaml' | sha256sum -c -
-          sha256sum api/run-authority.yaml > generated-api-sha256.txt
+          test "$(git rev-parse HEAD)" = 339403430d576a5f0d91c8aa3c5ab095ae27219f
+          echo 'e93628e2a6b63332309507158a71748485c8718b2174539e6ee95f2e3d05a20f  api/openapi.yaml' | sha256sum -c -
+          sha256sum api/openapi.yaml > generated-api-sha256.txt
       - name: Generate API and database bindings
         working-directory: core
         run: make generate
