@@ -379,7 +379,12 @@ func (s *Store) CheckPrivateReceiptReaderRole(ctx context.Context) error {
 	  AND NOT has_table_privilege(current_user, 'schedules', 'DELETE')
 	  AND NOT has_any_column_privilege(current_user, 'private_schedule_receipts', 'INSERT,UPDATE')
 	  AND NOT has_table_privilege(current_user, 'private_schedule_receipts', 'DELETE')
-	  AND has_table_privilege(current_user, 'schedule_occurrences', 'SELECT')
+	  AND (SELECT count(*) FROM pg_attribute WHERE attrelid='schedule_occurrences'::regclass AND attnum > 0 AND NOT attisdropped
+	       AND attname IN ('id','schedule_id','scheduled_at','state','session_id','run_id','private_revision','request_key','fingerprint')
+	       AND has_column_privilege(current_user,'schedule_occurrences',attname,'SELECT')) = 9
+	  AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='schedule_occurrences'::regclass AND attnum > 0 AND NOT attisdropped
+	       AND attname NOT IN ('id','schedule_id','scheduled_at','state','session_id','run_id','private_revision','request_key','fingerprint')
+	       AND has_column_privilege(current_user,'schedule_occurrences',attname,'SELECT'))
 	  AND NOT has_any_column_privilege(current_user, 'schedule_occurrences', 'INSERT,UPDATE')
 	  AND NOT has_table_privilege(current_user, 'schedule_occurrences', 'DELETE')
 	  AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -399,6 +404,36 @@ func (s *Store) CheckPrivateReceiptReaderRole(ctx context.Context) error {
 		return errors.New("private receipt reader role is not read-only")
 	}
 	return nil
+}
+
+type PrivateReceiptReaderOccurrence struct {
+	ID              uuid.UUID  `json:"id"`
+	ScheduleID      uuid.UUID  `json:"schedule_id"`
+	ScheduledAt     time.Time  `json:"scheduled_at"`
+	State           string     `json:"state"`
+	SessionID       *uuid.UUID `json:"session_id"`
+	RunID           *uuid.UUID `json:"run_id"`
+	PrivateRevision *string    `json:"private_revision"`
+	RequestKey      uuid.UUID  `json:"request_key"`
+	Fingerprint     *string    `json:"fingerprint"`
+}
+
+// GetPrivateReceiptReaderOccurrence deliberately never selects request_body.
+// The signed registration, current schedule revision and current audience must
+// still be verified independently by the root caller.
+func (s *Store) GetPrivateReceiptReaderOccurrence(ctx context.Context, scope PrivateScope, id, occurrenceID uuid.UUID) (PrivateReceiptReaderOccurrence, error) {
+	var out PrivateReceiptReaderOccurrence
+	const query = `SELECT o.id,o.schedule_id,o.scheduled_at,o.state,o.session_id,o.run_id,o.private_revision,o.request_key,o.fingerprint
+	 FROM schedule_occurrences o JOIN schedules s ON s.id=o.schedule_id
+	 WHERE s.id=$1 AND s.private_binding=$2 AND s.private_workspace=$3 AND s.private_agent=$4
+	 AND s.deleted_at IS NULL AND o.id=$5`
+	err := s.Pool.QueryRow(ctx, query, id, scope.Binding, scope.Workspace, scope.Agent, occurrenceID).Scan(
+		&out.ID, &out.ScheduleID, &out.ScheduledAt, &out.State, &out.SessionID, &out.RunID,
+		&out.PrivateRevision, &out.RequestKey, &out.Fingerprint)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, schedule.Fail(404, "occurrence_not_found", "Occurrence not found.")
+	}
+	return out, err
 }
 
 // SameReceiptDatabase rejects standby, different clusters, databases and

@@ -11,8 +11,12 @@ occurrences недоступны. Workspace, agent и binding проверяют
 Существующие gateway peers и их права не меняются.
 
 После миграции 18 оператор отдельно создаёт непривилегированный login
-`space_private_receipt_reader` с SELECT на `schedules`, `schedule_occurrences` и
-`private_schedule_receipts`, без остальных прав и без доступа к sequences. Роль
+`space_private_receipt_reader` с SELECT на `schedules` и `private_schedule_receipts`,
+а в `schedule_occurrences` — только на колонки `id`, `schedule_id`, `scheduled_at`,
+`state`, `session_id`, `run_id`, `private_revision`, `request_key`, `fingerprint`.
+`request_body` и остальные колонки недоступны; остальные права и доступ к sequences
+не выдаются. `private_revision` позволяет потребителю сверить ревизию, при которой
+подготовлен запуск, с текущей карточкой, но не делает эту проверку атомарной. Роль
 может SQL-чтением видеть private строки всех команд; доступ к SQL-учётной записи
 должен быть только у сервера, а ограничение области выполняется HTTP-обработчиком.
 Приложение отказывает при лишних правах в текущей схеме, standby или

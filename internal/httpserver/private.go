@@ -200,7 +200,7 @@ func PrivateHandlerWithReader(storage, reader *store.Store, epoch string, peers 
 				canonicalUUID(parts[0]) != uuid.Nil && canonicalUUID(parts[2]) != uuid.Nil {
 				r.SetPathValue("id", parts[0])
 				r.SetPathValue("occurrence", parts[2])
-				ro.route(ro.occurrence, false)(w, r)
+				ro.route(ro.receiptReaderOccurrence, false)(w, r)
 				return
 			}
 			if r.Method == http.MethodGet && r.URL.Path == privatePath+"/"+id && canonicalUUID(id) != uuid.Nil {
@@ -432,6 +432,14 @@ func (p privateHTTP) history(w http.ResponseWriter, r *http.Request, a privateRe
 
 func (p privateHTTP) occurrence(w http.ResponseWriter, r *http.Request, a privateRequest) error {
 	out, err := p.store.PrivateOccurrence(r.Context(), a.scope, a.id, canonicalUUID(r.PathValue("occurrence")))
+	if err == nil {
+		privateJSON(w, http.StatusOK, out)
+	}
+	return err
+}
+
+func (p privateHTTP) receiptReaderOccurrence(w http.ResponseWriter, r *http.Request, a privateRequest) error {
+	out, err := p.store.GetPrivateReceiptReaderOccurrence(r.Context(), a.scope, a.id, canonicalUUID(r.PathValue("occurrence")))
 	if err == nil {
 		privateJSON(w, http.StatusOK, out)
 	}

@@ -108,7 +108,7 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	}
 	admin := s.Store.Pool
 	apiDB := privateRole(t, admin, "space_private_api", map[string]string{"schedules": "SELECT, INSERT, UPDATE", "schedule_occurrences": "SELECT, UPDATE", "private_schedule_receipts": "SELECT, INSERT"})
-	readerDB := privateRole(t, admin, store.PrivateReceiptReaderRole, map[string]string{"schedules": "SELECT", "private_schedule_receipts": "SELECT", "schedule_occurrences": "SELECT"})
+	readerDB := privateRole(t, admin, store.PrivateReceiptReaderRole, map[string]string{"schedules": "SELECT", "private_schedule_receipts": "SELECT", "schedule_occurrences": "SELECT (id,schedule_id,scheduled_at,state,session_id,run_id,private_revision,request_key,fingerprint)"})
 	var readerSchema string
 	if err := admin.QueryRow(t.Context(), "SELECT current_schema()").Scan(&readerSchema); err != nil {
 		t.Fatal(err)
@@ -196,6 +196,18 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	}
 	if _, err := readerDB.Exec(t.Context(), "SELECT nextval('private_schedule_sequence')"); err == nil {
 		t.Fatal("receipt reader database role can advance sequences")
+	}
+	if _, err := readerDB.Exec(t.Context(), "SELECT request_body FROM schedule_occurrences"); err == nil {
+		t.Fatal("receipt reader database role can read request bodies")
+	}
+	if _, err := admin.Exec(t.Context(), "GRANT SELECT (request_body) ON schedule_occurrences TO space_private_receipt_reader"); err != nil {
+		t.Fatal(err)
+	}
+	if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err == nil {
+		t.Fatal("reader role accepted request body access")
+	}
+	if _, err := admin.Exec(t.Context(), "REVOKE SELECT (request_body) ON schedule_occurrences FROM space_private_receipt_reader"); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := admin.Exec(t.Context(), "GRANT USAGE ON SEQUENCE private_schedule_sequence TO space_private_receipt_reader"); err != nil {
 		t.Fatal(err)
@@ -556,6 +568,13 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 		t.Fatal("private row affected public page", after, err)
 	}
 	testPrivateDispatch(t, wrk, row.ID, occurrenceID, binding, activeRev, epoch, at, prompt, editedModel)
+	readerCode, occurrenceBody, _, err := callWith(reader, "GET", readerOccPath, "", "", "", workspace, agent, binding)
+	var readerOccurrence store.PrivateReceiptReaderOccurrence
+	if err != nil || readerCode != 200 || json.Unmarshal(occurrenceBody, &readerOccurrence) != nil ||
+		readerOccurrence.PrivateRevision == nil || *readerOccurrence.PrivateRevision != activeRev ||
+		readerOccurrence.RequestKey == uuid.Nil || bytes.Contains(occurrenceBody, []byte("request_body")) {
+		t.Fatal("reader did not receive the exact prepared occurrence revision", readerCode, err)
+	}
 
 	otherBinding := uuid.NewString()
 	otherCreateKey := uuid.NewString()
@@ -637,9 +656,12 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if _, err := provider.DownTo(t.Context(), 16); err == nil {
 		t.Fatal("rollback silently discarded the explicit model")
 	}
-	cleared, _ := assert("PATCH", path, `{"model":null}`, uuid.NewString(), activeRev, workspace, agent, binding, 200)
+	cleared, clearedRev := assert("PATCH", path, `{"model":null}`, uuid.NewString(), activeRev, workspace, agent, binding, 200)
 	if readTask(t, cleared).Model != nil {
 		t.Fatal("explicit null did not restore the profile default")
+	}
+	if clearedRev == "" || *readerOccurrence.PrivateRevision == clearedRev {
+		t.Fatal("prepared occurrence did not retain the pre-edit revision")
 	}
 	if _, err := provider.DownTo(t.Context(), 16); err != nil {
 		t.Fatal("model rollback after authorized clear failed", err)
