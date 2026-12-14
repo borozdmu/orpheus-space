@@ -321,7 +321,7 @@ func (s *Store) CheckRole(ctx context.Context, expected string) error {
 	if err := s.Pool.QueryRow(ctx, check).Scan(&actual, &safe); err != nil {
 		return err
 	}
-	if !safe || (expected != "" && expected != actual) || (expected == "" && (actual == "space_private_worker" || actual == "space_private_api" || actual == PrivateViewerRole)) {
+	if !safe || (expected != "" && expected != actual) || (expected == "" && (actual == "space_private_worker" || actual == "space_private_api" || actual == PrivateViewerRole || actual == LegacyViewerRole || actual == LegacyRegistrarRole)) {
 		return fmt.Errorf("database role does not meet the private schedule fence")
 	}
 	return nil

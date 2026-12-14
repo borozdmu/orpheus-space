@@ -115,6 +115,14 @@ func serve(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	if os.Getenv("ORPHEUS_LEGACY_VIEWER_DATABASE_URL") != "" {
+		bounded, stop := context.WithTimeout(ctx, 10*time.Second)
+		ready := migrate.Ready(bounded, provider)
+		stop()
+		if ready != nil {
+			return fail("migrations", "legacy viewer requires all migrations before startup", ready)
+		}
+	}
 	var coreClient httpserver.CoreReader
 	if cfg.CoreURL != "" {
 		client, err := core.New(cfg.CoreURL, cfg.CoreAPIKey)
@@ -168,11 +176,11 @@ func serve(ctx context.Context, cfg config.Config) error {
 		go func() { failures <- privateServer.ServeTLS(privateListener, "", "") }()
 	}
 	if address := os.Getenv("ORPHEUS_PRIVATE_VIEWER_ADDRESS"); address != "" {
-		viewerPool, viewerListener, viewerServer, err := openPrivateViewer(ctx, cfg, storage, address)
+		closeViewer, viewerListener, viewerServer, err := openPrivateViewer(ctx, cfg, storage, address)
 		if err != nil {
 			return fail("private_viewer", "cannot open private viewer listener", err)
 		}
-		defer viewerPool.Close()
+		defer closeViewer()
 		defer func() { _ = viewerListener.Close() }()
 		servers = append(servers, viewerServer)
 		go func() { failures <- viewerServer.ServeTLS(viewerListener, "", "") }()
@@ -352,7 +360,7 @@ func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, ad
 	return pool, listener, server, nil
 }
 
-func openPrivateViewer(ctx context.Context, cfg config.Config, public *store.Store, address string) (*pgxpool.Pool, net.Listener, *http.Server, error) {
+func openPrivateViewer(ctx context.Context, cfg config.Config, public *store.Store, address string) (func(), net.Listener, *http.Server, error) {
 	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if cfg.RevisionEpoch == "" {
@@ -386,17 +394,52 @@ func openPrivateViewer(ctx context.Context, cfg config.Config, public *store.Sto
 		pool.Close()
 		return nil, nil, nil, err
 	}
+	var legacy *store.Store
+	if dsn := os.Getenv("ORPHEUS_LEGACY_VIEWER_DATABASE_URL"); dsn != "" {
+		legacy, err = openLegacyViewerStore(bounded, public, dsn)
+		if err != nil {
+			pool.Close()
+			return nil, nil, nil, err
+		}
+	}
+	cleanup := func() {
+		if legacy != nil {
+			legacy.Pool.Close()
+		}
+		pool.Close()
+	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		pool.Close()
+		cleanup()
 		return nil, nil, nil, err
 	}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	server := &http.Server{
-		Handler: httpserver.PrivateViewerHandler(viewer, cfg.RevisionEpoch, peers), TLSConfig: peers.TLS, Protocols: protocols,
+		Handler: httpserver.PrivateViewerHandlerWithLegacy(viewer, legacy, cfg.RevisionEpoch, peers), TLSConfig: peers.TLS, Protocols: protocols,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second,
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
 	}
-	return pool, listener, server, nil
+	return cleanup, listener, server, nil
+}
+
+func openLegacyViewerStore(ctx context.Context, public *store.Store, dsn string) (*store.Store, error) {
+	pc, err := config.DatabasePoolConfig(dsn)
+	if err != nil {
+		return nil, errors.New("invalid legacy viewer database configuration")
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	if err != nil {
+		return nil, errors.New("cannot initialize legacy viewer database pool")
+	}
+	legacy := &store.Store{Pool: pool}
+	if err := public.VerifySameDatabase(ctx, legacy); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	if err := legacy.CheckLegacyViewerRole(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return legacy, nil
 }

@@ -1,0 +1,97 @@
+openapi: 3.1.0
+info:
+  title: Space viewer for enrolled legacy schedules
+  version: 1.0.0
+  description: Private TLS 1.3 endpoint for independently enrolled legacy bindings. This API never changes how a schedule is stored or executed.
+security:
+  - pinnedClient: []
+paths:
+  /internal/v1/legacy-schedule-viewer/{id}/observe:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+    get:
+      operationId: observeMappedLegacySchedule
+      responses:
+        '200':
+          description: Exact current revision, hashes and verified enrollment tuple, without prompt bytes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Observation'}
+        '404': {description: No verified current mapping. Callers must not fabricate completeness.}
+        default: {description: No observation disclosed.}
+  /internal/v1/legacy-schedule-viewer/{id}/read:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+    post:
+      operationId: readMappedLegacySchedule
+      parameters:
+        - name: Schedule-Include-Model
+          in: header
+          schema: {type: string, const: '1'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [permit, audienceDigest]
+              properties:
+                permit: {type: string}
+                audienceDigest: {$ref: '#/components/schemas/Digest'}
+      responses:
+        '200':
+          description: Authorized legacy brief and schedule fields; never returned through the public mux.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Read'}
+        default: {description: No prompt disclosed.}
+components:
+  securitySchemes:
+    pinnedClient: {type: mutualTLS}
+  parameters:
+    Id: {$ref: './private-schedules.openapi.yaml#/components/parameters/Id'}
+    Workspace: {$ref: './private-schedules.openapi.yaml#/components/parameters/Workspace'}
+    Agent: {$ref: './private-schedules.openapi.yaml#/components/parameters/Agent'}
+    Binding: {$ref: './private-schedules.openapi.yaml#/components/parameters/Binding'}
+  schemas:
+    Digest: {$ref: './private-viewer.openapi.yaml#/components/schemas/Digest'}
+    Observation:
+      type: object
+      additionalProperties: false
+      required: [schema, workspaceId, agentGeneration, spaceBindingId, scheduleId, revision, promptDigest, ownerDigest, spaceEpoch, routeEvidenceDigest, routeStateDigest, commitEvidenceDigest]
+      properties:
+        schema: {const: space-legacy-viewer-observation.v1}
+        workspaceId: {$ref: './private-schedules.openapi.yaml#/components/schemas/ScopeComponent'}
+        agentGeneration: {$ref: './private-schedules.openapi.yaml#/components/schemas/ScopeComponent'}
+        spaceBindingId: {$ref: './private-schedules.openapi.yaml#/components/schemas/UUID'}
+        scheduleId: {$ref: './private-schedules.openapi.yaml#/components/schemas/UUID'}
+        revision: {$ref: './private-schedules.openapi.yaml#/components/schemas/Revision'}
+        spaceEpoch: {$ref: './private-schedules.openapi.yaml#/components/schemas/UUID'}
+        promptDigest: {$ref: '#/components/schemas/Digest'}
+        ownerDigest: {$ref: '#/components/schemas/Digest'}
+        routeEvidenceDigest: {$ref: '#/components/schemas/Digest'}
+        routeStateDigest: {$ref: '#/components/schemas/Digest'}
+        commitEvidenceDigest: {$ref: '#/components/schemas/Digest'}
+    Read:
+      type: object
+      additionalProperties: false
+      required: [schema, scheduleId, revision, promptDigest, prompt, name, cron, timezone, status, nextRunAt]
+      properties:
+        schema: {const: space-legacy-viewer-read.v1}
+        scheduleId: {$ref: './private-schedules.openapi.yaml#/components/schemas/UUID'}
+        revision: {$ref: './private-schedules.openapi.yaml#/components/schemas/Revision'}
+        promptDigest: {$ref: '#/components/schemas/Digest'}
+        prompt: {type: string}
+        name: {type: string}
+        cron: {type: string}
+        timezone: {type: string}
+        status: {type: string, enum: [active, paused]}
+        nextRunAt: {type: [string, 'null'], format: date-time}
+        model: {type: [string, 'null']}
