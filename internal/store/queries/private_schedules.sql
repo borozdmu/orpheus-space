@@ -2,9 +2,9 @@
 SELECT * FROM schedules WHERE id = @id AND (@allow_private::boolean OR private_binding IS NULL) FOR UPDATE;
 
 -- name: CreatePrivateSchedule :one
-INSERT INTO schedules (id, sequence, name, prompt, cron, timezone, status, session_mode, owner_email, services,
+INSERT INTO schedules (id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, services,
                        created_at, updated_at, cron_started_at, profile, template, private_workspace, private_agent, private_binding) OVERRIDING SYSTEM VALUE
-VALUES (@id, nextval('private_schedule_sequence'), @name, @prompt, @cron, @timezone, 'paused', 'new', @owner_email, @services,
+VALUES (@id, nextval('private_schedule_sequence'), @name, @prompt, @cron, @timezone, 'paused', @model, 'new', @owner_email, @services,
         @now, @now, @now, @profile, @template, @workspace, @agent, @binding) RETURNING *;
 
 -- name: GetPrivateSchedule :one
@@ -16,7 +16,7 @@ SELECT * FROM schedules WHERE id = @id AND private_binding = @binding AND privat
   AND deleted_at IS NULL FOR UPDATE;
 
 -- name: WritePrivateSchedule :one
-UPDATE schedules SET name = @name, prompt = @prompt, cron = @cron, timezone = @timezone, status = @status,
+UPDATE schedules SET name = @name, prompt = @prompt, cron = @cron, timezone = @timezone, status = @status, model = @model,
                      updated_at = @updated_at, next_run_at = @next_run_at, cron_started_at = @cron_started_at
 WHERE id = @id AND private_binding IS NOT NULL AND deleted_at IS NULL RETURNING *;
 

@@ -217,15 +217,20 @@ func TestPrivateGatewayRollout(t *testing.T) {
 		}
 		return string(b)
 	}
+	const initialModel, editedModel = "existing-model.fixture", "provider/edited-model.fixture"
+	primary := strings.Replace(create(prompt), `"model":null`, `"model":"  `+initialModel+`  "`, 1)
 	assert("POST", "", strings.Replace(create("PLACEHOLDER"), "PLACEHOLDER", `\ud800`, 1), createKey, "", workspace, agent, binding, 422)
 	assert("POST", "", strings.Replace(create("bad"), `"name":`, `"actor":"model", "name":`, 1), createKey, "", workspace, agent, binding, 422)
-	body, initial := assert("POST", "", create(prompt), createKey, "", workspace, agent, binding, 201)
+	for _, invalid := range []string{`"model":" "`, `"model":42`, `"model":"a\u0000b"`} {
+		assert("POST", "", strings.Replace(create("bad"), `"model":null`, invalid, 1), createKey, "", workspace, agent, binding, 422)
+	}
+	body, initial := assert("POST", "", primary, createKey, "", workspace, agent, binding, 201)
 	row := readTask(t, body)
-	if row.Prompt != prompt || row.URL != nil || row.Status != "paused" || row.NextRunAt != nil || row.OwnerEmail == nil || *row.OwnerEmail != "owner@example.com" || initial == "" {
+	if row.Prompt != prompt || row.URL != nil || row.Status != "paused" || row.NextRunAt != nil || row.OwnerEmail == nil || *row.OwnerEmail != "owner@example.com" || initial == "" || row.Model == nil || *row.Model != initialModel {
 		t.Fatal("invalid private create", row.ID, initial)
 	}
 	path := "/" + row.ID.String()
-	body, replay := assert("POST", "", create(prompt), createKey, "", workspace, agent, binding, 201)
+	body, replay := assert("POST", "", primary, createKey, "", workspace, agent, binding, 201)
 	if readTask(t, body).ID != row.ID || replay != initial {
 		t.Fatal("incorrect create replay")
 	}
@@ -234,11 +239,11 @@ func TestPrivateGatewayRollout(t *testing.T) {
 		t.Fatal(string(body))
 	}
 	assert("GET", path, "", "", "", "workspace:b", agent, binding, 403)
-	assert("PATCH", path, `{"name":"foreign"}`, uuid.NewString(), initial, "workspace:b", agent, binding, 403)
+	assert("PATCH", path, `{"model":"forged-model"}`, uuid.NewString(), initial, "workspace:b", agent, binding, 403)
 	assert("GET", "/create-receipt", "", createKey, "", "workspace:b", agent, binding, 403)
 	for _, pair := range [][2]string{{workspace, "agent:a.gen4"}} {
 		assert("GET", path, "", "", "", pair[0], pair[1], binding, 404)
-		assert("PATCH", path, `{"name":"foreign"}`, uuid.NewString(), initial, pair[0], pair[1], binding, 404)
+		assert("PATCH", path, `{"model":"forged-model"}`, uuid.NewString(), initial, pair[0], pair[1], binding, 404)
 		unknown, _ := assert("GET", "/create-receipt", "", createKey, "", pair[0], pair[1], binding, 200)
 		if !strings.Contains(string(unknown), `"status":"unknown"`) {
 			t.Fatal(string(unknown))
@@ -248,13 +253,16 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	// Two gateway-authorized editors share the binding, not the creator email.
 	// Space does not accept a human actor claim, nor may an edit transfer ownership.
 	assert("PATCH", path, `{"owner_email":"new@example.com"}`, uuid.NewString(), initial, workspace, agent, binding, 422)
+	for _, invalid := range []string{`{"model":"   "}`, `{"model": {"profile":"other"}}`, `{"model":"a\u0000b"}`, `{"model":"provider/model","profile":"other"}`, `{"model":"provider/model","actor":"model"}`} {
+		assert("PATCH", path, invalid, uuid.NewString(), initial, workspace, agent, binding, 422)
+	}
 	keys := [2]string{uuid.NewString(), uuid.NewString()}
 	var wg sync.WaitGroup
 	var codes [2]int
 	var e [2]error
 	for i, key := range keys {
 		wg.Go(func() {
-			codes[i], _, _, e[i] = call("PATCH", path, `{"name":"edited"}`, key, initial, workspace, agent, binding)
+			codes[i], _, _, e[i] = call("PATCH", path, `{"name":"edited","model":"provider/edited-model.fixture"}`, key, initial, workspace, agent, binding)
 		})
 	}
 	wg.Wait()
@@ -266,7 +274,7 @@ func TestPrivateGatewayRollout(t *testing.T) {
 		winner = 1
 	}
 	body, editRev := assert("GET", path, "", "", "", workspace, agent, binding, 200)
-	if readTask(t, body).Prompt != prompt || readTask(t, body).Name != "edited" {
+	if current := readTask(t, body); current.Prompt != prompt || current.Name != "edited" || current.Model == nil || *current.Model != editedModel || current.Profile != row.Profile {
 		t.Fatal("edit lost text")
 	}
 	body, _ = assert("GET", path+"/edit-receipt", "", keys[winner], "", workspace, agent, binding, 200)
@@ -277,7 +285,7 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	if !bytes.Contains(body, []byte(`"status":"unknown"`)) {
 		t.Fatal(string(body))
 	}
-	assert("POST", "", create(prompt), createKey, "", workspace, agent, binding, 409)
+	assert("POST", "", primary, createKey, "", workspace, agent, binding, 409)
 	assert("POST", "", create(prompt), uuid.NewString(), "", workspace, agent, binding, 409)
 	if receiver, err := storage.LookupPrivateReceipt(t.Context(), store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}, uuid.Nil, uuid.MustParse(createKey), uuid.NewString()); receiver != nil || err != nil {
 		t.Fatal("epoch rotation did not hide old receipt", receiver, err)
@@ -287,7 +295,13 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	if _, _, err := admissionClosed.UpdatePrivate(t.Context(), store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}, row.ID, []byte(`{"status":"active"}`), epoch, editRev, uuid.New()); err == nil {
 		t.Fatal("inactive deployment accepted activation")
 	}
-	_, activeRev := assert("PATCH", path, `{"status":"active"}`, uuid.NewString(), editRev, workspace, agent, binding, 200)
+	activeBody, activeRev := assert("PATCH", path, `{"status":"active"}`, uuid.NewString(), editRev, workspace, agent, binding, 200)
+	if active := readTask(t, activeBody); active.Model == nil || *active.Model != editedModel {
+		t.Fatal("an unrelated CAS edit cleared the selected model")
+	}
+	if _, err := workerDB.Exec(t.Context(), "UPDATE schedules SET model='forged-model' WHERE id=$1", row.ID); err == nil {
+		t.Fatal("private worker bypassed the editor boundary")
+	}
 	at := now.Add(time.Minute)
 	clock.Store(&at)
 	// The v0.10.2 due-schedule query is deliberately unmodified/unfiltered.
@@ -346,7 +360,7 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if err != nil || len(after.Items) != 1 || after.Items[0].ID != legacyTask.ID || after.NextCursor != nil {
 		t.Fatal("private row affected public page", after, err)
 	}
-	testPrivateDispatch(t, wrk, row.ID, occurrenceID, binding, activeRev, epoch, at, prompt)
+	testPrivateDispatch(t, wrk, row.ID, occurrenceID, binding, activeRev, epoch, at, prompt, editedModel)
 
 	otherBinding := uuid.NewString()
 	otherCreateKey := uuid.NewString()
@@ -367,8 +381,12 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	}
 
 	thirdBinding, thirdAgent := uuid.NewString(), "agent:other.gen8"
-	thirdBody, _ := assert("POST", "", create("Other agent text"), uuid.NewString(), "", workspace, thirdAgent, thirdBinding, 201)
-	thirdPath := "/" + readTask(t, thirdBody).ID.String()
+	thirdBody, _ := assert("POST", "", strings.Replace(create("Other agent text"), `,"model":null`, "", 1), uuid.NewString(), "", workspace, thirdAgent, thirdBinding, 201)
+	third := readTask(t, thirdBody)
+	if third.Model != nil {
+		t.Fatal("default model changed when omitted")
+	}
+	thirdPath := "/" + third.ID.String()
 	assert("GET", thirdPath, "", "", "", workspace, agent, thirdBinding, 404)
 	assert("GET", thirdPath, "", "", "", workspace, thirdAgent, thirdBinding, 200)
 	body, _ = assert("GET", "?limit=1", "", "", "", workspace, agent, "", 200)
@@ -421,6 +439,16 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := provider.DownTo(t.Context(), 16); err == nil {
+		t.Fatal("rollback silently discarded the explicit model")
+	}
+	cleared, _ := assert("PATCH", path, `{"model":null}`, uuid.NewString(), activeRev, workspace, agent, binding, 200)
+	if readTask(t, cleared).Model != nil {
+		t.Fatal("explicit null did not restore the profile default")
+	}
+	if _, err := provider.DownTo(t.Context(), 16); err != nil {
+		t.Fatal("model rollback after authorized clear failed", err)
+	}
 	if _, err := provider.DownTo(t.Context(), 14); err == nil {
 		t.Fatal("rollback erased privacy manifest while private rows existed")
 	}
@@ -438,7 +466,7 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	}
 }
 
-func testPrivateDispatch(t *testing.T, storage *store.Store, scheduleID, occurrenceID uuid.UUID, binding, revision, epoch string, now time.Time, prompt string) {
+func testPrivateDispatch(t *testing.T, storage *store.Store, scheduleID, occurrenceID uuid.UUID, binding, revision, epoch string, now time.Time, prompt, model string) {
 	t.Helper()
 	var calls atomic.Int32
 	sid, rid := uuid.New(), uuid.New()
@@ -447,12 +475,17 @@ func testPrivateDispatch(t *testing.T, storage *store.Store, scheduleID, occurre
 		switch r.Method {
 		case http.MethodPost:
 			var input struct {
-				Multiple bool                    `json:"allow_multiple_runs"`
-				Env      map[string]string       `json:"env"`
-				Messages []struct{ Text string } `json:"messages"`
+				Multiple      bool                    `json:"allow_multiple_runs"`
+				Env           map[string]string       `json:"env"`
+				Messages      []struct{ Text string } `json:"messages"`
+				Configuration struct {
+					Agent struct {
+						Model *string `json:"model"`
+					} `json:"agent"`
+				} `json:"configuration"`
 			}
 			var env map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Messages) != 1 || !strings.HasSuffix(input.Messages[0].Text, prompt) || input.Multiple || r.URL.Path != "/api/v1/sessions" || r.Header.Get("Idempotency-Key") == "" || json.Unmarshal([]byte(input.Env["ORPHEUS_SPACE_CONTEXT"]), &env) != nil || env["binding_id"] != binding || env["schedule_revision"] != revision || env["schedule_id"] != scheduleID.String() || env["occurrence_id"] != occurrenceID.String() {
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Configuration.Agent.Model == nil || *input.Configuration.Agent.Model != model || len(input.Messages) != 1 || !strings.HasSuffix(input.Messages[0].Text, prompt) || input.Multiple || r.URL.Path != "/api/v1/sessions" || r.Header.Get("Idempotency-Key") == "" || json.Unmarshal([]byte(input.Env["ORPHEUS_SPACE_CONTEXT"]), &env) != nil || env["binding_id"] != binding || env["schedule_revision"] != revision || env["schedule_id"] != scheduleID.String() || env["occurrence_id"] != occurrenceID.String() {
 				w.WriteHeader(422)
 				return
 			}
@@ -506,9 +539,14 @@ func testUncertainPrivateDispatch(t *testing.T, gateway, scheduler *store.Store,
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			var input struct {
-				ExternalKey string `json:"external_key"`
+				ExternalKey   string `json:"external_key"`
+				Configuration struct {
+					Agent struct {
+						Model *string `json:"model"`
+					} `json:"agent"`
+				} `json:"configuration"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.ExternalKey != task.ID.String() {
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.ExternalKey != task.ID.String() || input.Configuration.Agent.Model != nil {
 				w.WriteHeader(422)
 				return
 			}
