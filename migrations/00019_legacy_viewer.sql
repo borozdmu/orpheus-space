@@ -13,14 +13,17 @@ CREATE UNIQUE INDEX legacy_schedule_one_current_binding ON legacy_schedule_viewe
 ALTER TABLE legacy_schedule_viewer_enrollments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE legacy_schedule_viewer_enrollments FORCE ROW LEVEL SECURITY;
 CREATE POLICY legacy_viewer_read ON legacy_schedule_viewer_enrollments FOR SELECT
-  USING (current_user IN ('space_legacy_cabinet_viewer', 'space_legacy_cabinet_registrar'));
+  USING (current_user IN ('space_legacy_cabinet_viewer', 'space_legacy_cabinet_registrar') OR
+    current_user = (SELECT pg_catalog.pg_get_userbyid(relowner) FROM pg_catalog.pg_class WHERE oid = 'legacy_schedule_viewer_enrollments'::regclass));
 CREATE POLICY legacy_viewer_admit ON legacy_schedule_viewer_enrollments FOR INSERT
   WITH CHECK (current_user = 'space_legacy_cabinet_registrar' AND revoked_at IS NULL);
 -- Share locks require an UPDATE grant on one column. The viewer can take the
 -- lock but cannot write. Only the registrar may revoke a binding.
 CREATE POLICY legacy_viewer_revoke ON legacy_schedule_viewer_enrollments FOR UPDATE
-  USING (current_user IN ('space_legacy_cabinet_viewer', 'space_legacy_cabinet_registrar'))
-  WITH CHECK (current_user = 'space_legacy_cabinet_registrar' AND revoked_at IS NOT NULL);
+  USING (current_user IN ('space_legacy_cabinet_viewer', 'space_legacy_cabinet_registrar') OR
+    current_user = (SELECT pg_catalog.pg_get_userbyid(relowner) FROM pg_catalog.pg_class WHERE oid = 'legacy_schedule_viewer_enrollments'::regclass))
+  WITH CHECK (revoked_at IS NOT NULL AND (current_user = 'space_legacy_cabinet_registrar' OR
+    current_user = (SELECT pg_catalog.pg_get_userbyid(relowner) FROM pg_catalog.pg_class WHERE oid = 'legacy_schedule_viewer_enrollments'::regclass)));
 
 -- +goose StatementBegin
 CREATE FUNCTION retain_legacy_viewer_enrollment() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
@@ -44,6 +47,25 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
 $$;
 -- +goose StatementEnd
 
+-- Ordinary legacy writers need no enrollment table grant. The trigger owner
+-- can only use this entrypoint to revoke the active mapping for the old row.
+-- +goose StatementBegin
+CREATE FUNCTION revoke_changed_legacy_viewer_route() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    EXECUTE format('UPDATE %I.legacy_schedule_viewer_enrollments SET revoked_at=clock_timestamp() WHERE schedule_id=$1 AND revoked_at IS NULL', TG_TABLE_SCHEMA)
+      USING OLD.id;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+REVOKE EXECUTE ON FUNCTION revoke_changed_legacy_viewer_route() FROM PUBLIC;
+CREATE TRIGGER revoke_changed_legacy_viewer_route AFTER UPDATE OF owner_email, profile, template, services, session_mode ON schedules
+  FOR EACH ROW WHEN (OLD.private_binding IS NULL AND
+    (OLD.owner_email, OLD.profile, OLD.template, OLD.services, OLD.session_mode)
+      IS DISTINCT FROM (NEW.owner_email, NEW.profile, NEW.template, NEW.services, NEW.session_mode))
+  EXECUTE FUNCTION revoke_changed_legacy_viewer_route();
+
 -- The legacy viewer uses the existing legacy visibility branch for SELECT / row
 -- locks, but no SQL mutations. Operators and legacy applications are unchanged.
 ALTER POLICY schedules_access ON schedules
@@ -55,6 +77,8 @@ ALTER POLICY schedules_access ON schedules
     ELSE private_binding IS NULL END);
 
 -- +goose Down
+DROP TRIGGER revoke_changed_legacy_viewer_route ON schedules;
+DROP FUNCTION revoke_changed_legacy_viewer_route();
 ALTER POLICY schedules_access ON schedules
   WITH CHECK (CASE current_user
     WHEN 'space_private_api' THEN private_binding IS NOT NULL

@@ -39,6 +39,14 @@ func TestLegacyViewerExactCurrentMapping(t *testing.T) {
 		"schedules":                          "SELECT (id,owner_email,profile,template,services,session_mode,private_binding,deleted_at)",
 		"legacy_schedule_viewer_enrollments": "SELECT, INSERT, UPDATE (revoked_at)",
 	})
+	const migrationOwner = "space_fixture_legacy_migration_owner"
+	_ = privateRole(t, admin, migrationOwner, nil)
+	// Exercise the real forced-RLS path: the trigger and table use a non-super
+	// migration owner, and the ordinary legacy writer has no new table grant.
+	if _, err := admin.Exec(t.Context(), "ALTER FUNCTION revoke_changed_legacy_viewer_route() OWNER TO "+migrationOwner+"; ALTER TABLE legacy_schedule_viewer_enrollments OWNER TO "+migrationOwner); err != nil {
+		t.Fatal(err)
+	}
+	oldWriter := privateRole(t, admin, "space_fixture_old_legacy_writer", map[string]string{"schedules": "SELECT (id), UPDATE (owner_email)"})
 	if err := server.Store.VerifySameDatabase(t.Context(), runtime); err != nil {
 		t.Fatal(err)
 	}
@@ -282,11 +290,28 @@ func TestLegacyViewerExactCurrentMapping(t *testing.T) {
 	}
 	regenerated := observe()
 	call(observer, "GET", "/observe", "", oldScope, 404)
-	if _, err := server.Store.Update(t.Context(), principal, old.ID, []byte(`{"owner_email":"new-route@example.com"}`)); err != nil {
-		t.Fatal(err)
+	const oldOwnerSQL = "UPDATE schedules SET owner_email=$2 WHERE id=$1"
+	if _, err := oldWriter.Exec(t.Context(), oldOwnerSQL, old.ID, nil); err != nil {
+		t.Fatal("ordinary legacy no-op changed scheduling", err)
 	}
-	call(observer, "GET", "/observe", "", scope, 404)
-	call(reader, "POST", "/read", makePermit(regenerated, legacyViewerDomain), scope, 403)
+	if noop := observe(); noop.RouteStateDigest != regenerated.RouteStateDigest {
+		t.Fatal("no-op change revoked a valid route")
+	}
+	for _, owner := range []*string{new("route-moved@example.com"), nil} {
+		if _, err := oldWriter.Exec(t.Context(), oldOwnerSQL, old.ID, owner); err != nil {
+			t.Fatal("legacy UPDATE failed", err)
+		}
+		call(observer, "GET", "/observe", "", scope, 404)
+		call(reader, "POST", "/read", makePermit(regenerated, legacyViewerDomain), scope, 403)
+	}
+	if _, err := registrar.Exec(t.Context(), "UPDATE legacy_schedule_viewer_enrollments SET revoked_at=NULL WHERE binding_id=$1", scope.Binding); err == nil {
+		t.Fatal("route ABA caused enrollment resurrection")
+	}
+	scope.Binding = uuid.New()
+	if _, err := registrar.Exec(t.Context(), enrollSQL, scope.Binding, old.ID, scope.Workspace, scope.Agent, evidence); err != nil {
+		t.Fatal("fresh verified enrollment failed after ABA", err)
+	}
+	call(reader, "POST", "/read", makePermit(observe(), legacyViewerDomain), scope, 200)
 	second, err := server.Store.Create(t.Context(), principal, schedule.Input{Name: "Mapped then deleted", Prompt: "Only while current", Cron: "* * * * *", Timezone: "UTC", Status: "paused", SessionMode: "new"}, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -20,7 +20,7 @@ JOIN legacy_schedule_viewer_enrollments e ON e.schedule_id = s.id
 WHERE s.id = $1 AND s.private_binding IS NULL AND s.deleted_at IS NULL
   AND e.binding_id = $2 AND e.workspace = $3 AND e.agent_generation = $4 AND e.revoked_at IS NULL
   AND e.route_state_digest = space_legacy_viewer_route_state(s.owner_email,s.profile,s.template,s.services,s.session_mode)
-FOR SHARE OF s,e
+FOR SHARE OF s
 `
 
 type LockEnrolledLegacyScheduleParams struct {
@@ -67,5 +67,35 @@ func (q *Queries) LockEnrolledLegacySchedule(ctx context.Context, arg LockEnroll
 		&i.RouteEvidenceDigest,
 		&i.RouteStateDigest,
 	)
+	return i, err
+}
+
+const lockLegacyViewerEnrollment = `-- name: LockLegacyViewerEnrollment :one
+SELECT route_evidence_digest, route_state_digest FROM legacy_schedule_viewer_enrollments
+WHERE schedule_id = $1 AND binding_id = $2 AND workspace = $3 AND agent_generation = $4 AND revoked_at IS NULL
+FOR SHARE
+`
+
+type LockLegacyViewerEnrollmentParams struct {
+	ID        uuid.UUID `json:"id"`
+	Binding   uuid.UUID `json:"binding"`
+	Workspace string    `json:"workspace"`
+	Agent     string    `json:"agent"`
+}
+
+type LockLegacyViewerEnrollmentRow struct {
+	RouteEvidenceDigest string `json:"route_evidence_digest"`
+	RouteStateDigest    string `json:"route_state_digest"`
+}
+
+func (q *Queries) LockLegacyViewerEnrollment(ctx context.Context, arg LockLegacyViewerEnrollmentParams) (LockLegacyViewerEnrollmentRow, error) {
+	row := q.db.QueryRow(ctx, lockLegacyViewerEnrollment,
+		arg.ID,
+		arg.Binding,
+		arg.Workspace,
+		arg.Agent,
+	)
+	var i LockLegacyViewerEnrollmentRow
+	err := row.Scan(&i.RouteEvidenceDigest, &i.RouteStateDigest)
 	return i, err
 }

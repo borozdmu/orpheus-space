@@ -30,8 +30,18 @@ func (s *Store) InspectLegacyViewer(ctx context.Context, scope PrivateScope, id 
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	row, err := db.New(tx).LockEnrolledLegacySchedule(ctx, db.LockEnrolledLegacyScheduleParams{ID: id, Binding: scope.Binding, Workspace: scope.Workspace, Agent: scope.Agent})
+	q := db.New(tx)
+	selection := db.LockEnrolledLegacyScheduleParams{ID: id, Binding: scope.Binding, Workspace: scope.Workspace, Agent: scope.Agent}
+	row, err := q.LockEnrolledLegacySchedule(ctx, selection)
 	if errors.Is(err, pgx.ErrNoRows) {
+		return schedule.Fail(404, "legacy_mapping_unavailable", "No verified current legacy schedule mapping is available.")
+	}
+	if err != nil {
+		return err
+	}
+	// Lock in the same order as a route edit: schedule, then enrollment.
+	enrollment, err := q.LockLegacyViewerEnrollment(ctx, db.LockLegacyViewerEnrollmentParams(selection))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (enrollment.RouteEvidenceDigest != row.RouteEvidenceDigest || enrollment.RouteStateDigest != row.RouteStateDigest)) {
 		return schedule.Fail(404, "legacy_mapping_unavailable", "No verified current legacy schedule mapping is available.")
 	}
 	if err != nil {
