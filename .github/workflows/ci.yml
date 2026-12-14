@@ -23,6 +23,14 @@ jobs:
         run: make check
       - name: Run real IdP browser round trip
         run: make test-saml
+      - name: Check out the exact legacy runtime source
+        uses: actions/checkout@v7
+        with:
+          ref: 2bdf9d71b90530c03fcdeb0029e26464341a6dd3
+          path: .legacy-space-fixture
+          persist-credentials: false
+      - name: Test legacy API and worker rollback fence
+        run: make test-legacy-rollback
       - name: Build and smoke-test production image
         run: make smoke
       - name: Stop test services

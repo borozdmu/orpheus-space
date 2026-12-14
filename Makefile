@@ -124,6 +124,12 @@ smoke: tools docker-build
 	$(COMPOSE) --profile test up -d --wait test-db
 	sh tools/smoke.sh
 
+# Test the previous binary, not a reconstruction of its SQL or handlers.
+.PHONY: test-legacy-rollback
+test-legacy-rollback: tools
+	$(COMPOSE) --profile test up -d --wait test-db
+	$(RUN) sh -ec 'test -d /app/.legacy-space-fixture; go -C /app/.legacy-space-fixture build -buildvcs=true -trimpath -o /tmp/orpheus-space-v0102 ./cmd/server; TEST_LEGACY_SPACE_BINARY=/tmp/orpheus-space-v0102 TEST_LEGACY_SPACE_SOURCE=/app/.legacy-space-fixture go test -tags integration,legacyfixture -count=1 -run ^TestLegacySpaceRuntimeRollback$$ -v ./internal/httpserver'
+
 # Isolated SAML round trip with a real IdP; no production credentials or UI.
 .PHONY: test-saml
 test-saml: tools

@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -98,7 +99,7 @@ func (privateFixtureReader) Run(context.Context, uuid.UUID, uuid.UUID) (coreapi.
 }
 
 func TestPrivateGatewayRollout(t *testing.T) {
-	public, s, login := accessFixture(t)
+	_, s, login := accessFixture(t)
 	epoch := uuid.NewString()
 	s.Config.RevisionEpoch = epoch
 	public, err := Handler(s)
@@ -318,7 +319,7 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if err := workerDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE schedule_id=$1", row.ID).Scan(&occurrenceID); err != nil {
 		t.Fatal(err)
 	}
-	if err := legacyDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(new(uuid.UUID)); err != pgx.ErrNoRows {
+	if err := legacyDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(new(uuid.UUID)); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("rollback reader reached private occurrence", err)
 	}
 	for _, headers := range []map[string]string{bearer, login(new("owner@example.com")), login(new("other@example.com")), login(new("admin@example.com"))} {
