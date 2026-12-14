@@ -16,15 +16,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: 531545c24dfe7e7ddf2d1e124bf64d54ccc68024
+          ref: 7e66e80e6f5fdb42147b573b6e6f9a409add16c3
           path: core
           persist-credentials: false
       - name: Verify frozen API source
         working-directory: core
         run: |
-          test "$(git rev-parse HEAD)" = 531545c24dfe7e7ddf2d1e124bf64d54ccc68024
-          echo 'ee02692d4322f077eea3e198e6ac6f9b1df30b2965cb550dba49ef7a6d9e0c59  api/openapi.yaml' | sha256sum -c -
-          sha256sum api/openapi.yaml > generated-api-sha256.txt
+          test "$(git rev-parse HEAD)" = 7e66e80e6f5fdb42147b573b6e6f9a409add16c3
+          echo '9371fa1f036637d63cfeb68bad53e8c89645b02f956ab3bd22629b3da57d0bf2  api/run-authority.yaml' | sha256sum -c -
+          sha256sum api/run-authority.yaml > generated-api-sha256.txt
       - name: Generate API and database bindings
         working-directory: core
         run: make generate
@@ -33,7 +33,7 @@ jobs:
         run: |
           git rev-parse HEAD > generated-source-sha.txt
           git add -A -- internal/api/generated.go client/client.gen.go internal/runauthorityapi/generated.go internal/store/db
-          git diff --cached --binary -- internal/api/generated.go client/client.gen.go > generated.patch
+          git diff --cached --binary -- internal/runauthorityapi/generated.go > generated.patch
           if test -n "$(git status --porcelain --untracked-files=all -- . ':!internal/api/generated.go' ':!client/client.gen.go' ':!internal/runauthorityapi/generated.go' ':!internal/store/db' ':!generated.patch' ':!generated-source-sha.txt' ':!generated-api-sha256.txt')"; then
             echo 'Unexpected changes outside the generated allowlist' >&2
             exit 1
