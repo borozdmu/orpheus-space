@@ -16,16 +16,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: borozdmu/orpheus
-          ref: 1f57b08e5a6c2ad31549c1871d0f1bb430d8501e
+          ref: 5f769b1caedbc388c032b6d5cc382cfae245dec9
           path: core
           persist-credentials: false
       - name: Verify frozen API source
         working-directory: core
         run: |
-          test "$(git rev-parse HEAD)" = 1f57b08e5a6c2ad31549c1871d0f1bb430d8501e
+          test "$(git rev-parse HEAD)" = 5f769b1caedbc388c032b6d5cc382cfae245dec9
           echo 'c5b1684456a9d67fb45dd57cbf395786288e80a7e93a8c2885d2efa5c5ba7bbe  migrations/00030_schedule_cleanup_reconciliation.sql' | sha256sum -c -
           echo 'df36b6cd304fae5d3012c7c50f4b0b602f761e63cba10b25def00d55391a5e32  internal/store/queries/service_credentials.sql' | sha256sum -c -
-          sha256sum migrations/00030_schedule_cleanup_reconciliation.sql internal/store/queries/service_credentials.sql > generated-api-sha256.txt
+          echo '2e581e23df5a9dadea6e59f2bef27a09ec4dc16d525f1a323b7b9359b8ba381d  api/run-authority.yaml' | sha256sum -c -
+          sha256sum migrations/00030_schedule_cleanup_reconciliation.sql internal/store/queries/service_credentials.sql api/run-authority.yaml > generated-api-sha256.txt
       - name: Generate API and database bindings
         working-directory: core
         run: make generate
@@ -34,7 +35,7 @@ jobs:
         run: |
           git rev-parse HEAD > generated-source-sha.txt
           git add -A -- internal/api/generated.go client/client.gen.go internal/runauthorityapi/generated.go internal/store/db
-          git diff --cached --binary -- internal/store/db > generated.patch
+          git diff --cached --binary -- internal/store/db internal/runauthorityapi/generated.go > generated.patch
           if test -n "$(git status --porcelain --untracked-files=all -- . ':!internal/api/generated.go' ':!client/client.gen.go' ':!internal/runauthorityapi/generated.go' ':!internal/store/db' ':!generated.patch' ':!generated-source-sha.txt' ':!generated-api-sha256.txt')"; then
             echo 'Unexpected changes outside the generated allowlist' >&2
             exit 1
