@@ -108,7 +108,7 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	}
 	admin := s.Store.Pool
 	apiDB := privateRole(t, admin, "space_private_api", map[string]string{"schedules": "SELECT, INSERT, UPDATE", "schedule_occurrences": "SELECT, UPDATE", "private_schedule_receipts": "SELECT, INSERT"})
-	readerDB := privateRole(t, admin, store.PrivateReceiptReaderRole, map[string]string{"schedules": "SELECT", "private_schedule_receipts": "SELECT"})
+	readerDB := privateRole(t, admin, store.PrivateReceiptReaderRole, map[string]string{"schedules": "SELECT", "private_schedule_receipts": "SELECT", "schedule_occurrences": "SELECT"})
 	var readerSchema string
 	if err := admin.QueryRow(t.Context(), "SELECT current_schema()").Scan(&readerSchema); err != nil {
 		t.Fatal(err)
@@ -206,13 +206,13 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	if _, err := admin.Exec(t.Context(), "REVOKE ALL ON SEQUENCE private_schedule_sequence FROM space_private_receipt_reader"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(t.Context(), "GRANT SELECT ON schedule_occurrences TO space_private_receipt_reader"); err != nil {
+	if _, err := admin.Exec(t.Context(), "GRANT UPDATE ON schedule_occurrences TO space_private_receipt_reader"); err != nil {
 		t.Fatal(err)
 	}
 	if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err == nil {
-		t.Fatal("reader role accepted occurrence access")
+		t.Fatal("reader role accepted occurrence mutation")
 	}
-	if _, err := admin.Exec(t.Context(), "REVOKE ALL ON schedule_occurrences FROM space_private_receipt_reader"); err != nil {
+	if _, err := admin.Exec(t.Context(), "REVOKE UPDATE ON schedule_occurrences FROM space_private_receipt_reader"); err != nil {
 		t.Fatal(err)
 	}
 	if err := storage.CheckRole(t.Context(), "space_private_api"); err != nil {
@@ -508,6 +508,25 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	var occurrenceID uuid.UUID
 	if err := workerDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE schedule_id=$1", row.ID).Scan(&occurrenceID); err != nil {
 		t.Fatal(err)
+	}
+	readerOccPath := path + "/occurrences/" + occurrenceID.String()
+	for _, check := range []struct {
+		method, suffix, ws, ak, bind string
+		want                         int
+	}{
+		{"GET", readerOccPath, workspace, agent, binding, 200},
+		{"GET", path + "/occurrences", workspace, agent, binding, 403},
+		{"GET", readerOccPath + "/result", workspace, agent, binding, 403},
+		{"PATCH", readerOccPath, workspace, agent, binding, 403},
+		{"GET", readerOccPath, "workspace:b", agent, binding, 403},
+		{"GET", readerOccPath, workspace, "other-agent", binding, 404},
+		{"GET", readerOccPath, workspace, agent, uuid.NewString(), 404},
+		{"GET", path + "/occurrences/" + uuid.NewString(), workspace, agent, binding, 404},
+	} {
+		code, _, _, err := callWith(reader, check.method, check.suffix, "", "", "", check.ws, check.ak, check.bind)
+		if err != nil || code != check.want {
+			t.Fatalf("receipt reader exact occurrence %s %s got %d (%v); want %d", check.method, check.suffix, code, err, check.want)
+		}
 	}
 	if err := legacyDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(new(uuid.UUID)); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("rollback reader reached private occurrence", err)

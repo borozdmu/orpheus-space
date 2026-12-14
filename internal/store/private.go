@@ -379,7 +379,8 @@ func (s *Store) CheckPrivateReceiptReaderRole(ctx context.Context) error {
 	  AND NOT has_table_privilege(current_user, 'schedules', 'DELETE')
 	  AND NOT has_any_column_privilege(current_user, 'private_schedule_receipts', 'INSERT,UPDATE')
 	  AND NOT has_table_privilege(current_user, 'private_schedule_receipts', 'DELETE')
-	  AND NOT has_any_column_privilege(current_user, 'schedule_occurrences', 'SELECT,INSERT,UPDATE')
+	  AND has_table_privilege(current_user, 'schedule_occurrences', 'SELECT')
+	  AND NOT has_any_column_privilege(current_user, 'schedule_occurrences', 'INSERT,UPDATE')
 	  AND NOT has_table_privilege(current_user, 'schedule_occurrences', 'DELETE')
 	  AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 	    WHERE n.nspname=current_schema() AND c.relkind='S'
@@ -388,7 +389,7 @@ func (s *Store) CheckPrivateReceiptReaderRole(ctx context.Context) error {
 	    WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','f')
 	      AND (has_table_privilege(current_user, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
 	        OR has_any_column_privilege(current_user, c.oid, 'INSERT,UPDATE,REFERENCES')
-	        OR (c.relname NOT IN ('schedules','private_schedule_receipts') AND
+	        OR (c.relname NOT IN ('schedules','private_schedule_receipts','schedule_occurrences') AND
 	           (has_table_privilege(current_user, c.oid, 'SELECT') OR has_any_column_privilege(current_user, c.oid, 'SELECT')))))`
 	var safe bool
 	if err := s.Pool.QueryRow(ctx, check).Scan(&safe); err != nil {

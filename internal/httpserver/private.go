@@ -195,6 +195,14 @@ func PrivateHandlerWithReader(storage, reader *store.Store, epoch string, peers 
 				return
 			}
 			id := strings.TrimPrefix(r.URL.Path, privatePath+"/")
+			parts := strings.Split(id, "/")
+			if r.Method == http.MethodGet && len(parts) == 3 && parts[1] == "occurrences" &&
+				canonicalUUID(parts[0]) != uuid.Nil && canonicalUUID(parts[2]) != uuid.Nil {
+				r.SetPathValue("id", parts[0])
+				r.SetPathValue("occurrence", parts[2])
+				ro.route(ro.occurrence, false)(w, r)
+				return
+			}
 			if r.Method == http.MethodGet && r.URL.Path == privatePath+"/"+id && canonicalUUID(id) != uuid.Nil {
 				r.SetPathValue("id", id)
 				ro.route(ro.readReceiptCard, false)(w, r)

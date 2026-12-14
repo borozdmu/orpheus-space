@@ -5,13 +5,16 @@
 Опциональный peer чтения включается только совместным заданием
 `ORPHEUS_PRIVATE_RECEIPT_READER_PINS` (JSON: SPKI → workspace) и
 `ORPHEUS_PRIVATE_RECEIPT_READER_DATABASE_URL`. Его ключ нельзя одновременно
-использовать как gateway key. Разрешены только POST проверки create-receipt и
-GET точной карточки; выбор workspace, agent и binding проверяется как обычно.
+использовать как gateway key. Разрешены только POST проверки create-receipt,
+GET точной карточки и GET конкретной occurrence по её ID; список и результат
+occurrences недоступны. Workspace, agent и binding проверяются как обычно.
 Существующие gateway peers и их права не меняются.
 
 После миграции 18 оператор отдельно создаёт непривилегированный login
-`space_private_receipt_reader` с SELECT на `schedules` и
-`private_schedule_receipts`, без остальных прав и без доступа к sequences.
+`space_private_receipt_reader` с SELECT на `schedules`, `schedule_occurrences` и
+`private_schedule_receipts`, без остальных прав и без доступа к sequences. Роль
+может SQL-чтением видеть private строки всех команд; доступ к SQL-учётной записи
+должен быть только у сервера, а ограничение области выполняется HTTP-обработчиком.
 Приложение отказывает при лишних правах в текущей схеме, standby или
 несовпадении identity БД; каждый reader acquire повторно сверяет физическую
 identity. Эти проверки не заменяют аудит прав в остальных схемах, функций,
