@@ -76,6 +76,11 @@ func (s *Store) CheckLegacyViewerRole(ctx context.Context) error {
 		return err
 	}
 	const check = `SELECT c.relrowsecurity AND c.relforcerowsecurity AND c.relowner <> r.oid
+	 AND EXISTS (SELECT 1 FROM pg_proc f WHERE f.oid=to_regprocedure('revoke_changed_legacy_viewer_route()') AND f.proowner=c.relowner AND f.prosecdef)
+	 AND (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid='schedules'::regclass
+	   AND t.tgfoid=to_regprocedure('revoke_changed_legacy_viewer_route()') AND t.tgenabled IN ('O','A')
+	   AND ((t.tgname='revoke_changed_legacy_viewer_route' AND t.tgtype=17)
+	     OR (t.tgname='revoke_deleted_legacy_viewer_route' AND t.tgtype=9)))=2
 	 AND has_column_privilege(r.oid,'schedules','id','UPDATE')
 	 AND NOT has_any_column_privilege(r.oid,'schedules','INSERT') AND NOT has_table_privilege(r.oid,'schedules','DELETE')
 	 AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='schedules'::regclass AND attnum > 0 AND NOT attisdropped AND attname <> 'id'

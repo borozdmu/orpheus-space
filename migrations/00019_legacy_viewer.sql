@@ -53,6 +53,13 @@ $$;
 CREATE FUNCTION revoke_changed_legacy_viewer_route() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=TG_TABLE_SCHEMA AND c.relname='legacy_schedule_viewer_enrollments'
+          AND pg_catalog.pg_get_userbyid(c.relowner)=current_user
+    ) THEN
+        RAISE EXCEPTION 'legacy viewer revocation function no longer owns its registry';
+    END IF;
     EXECUTE format('UPDATE %I.legacy_schedule_viewer_enrollments SET revoked_at=clock_timestamp() WHERE schedule_id=$1 AND revoked_at IS NULL', TG_TABLE_SCHEMA)
       USING OLD.id;
     RETURN NEW;
@@ -60,10 +67,13 @@ END;
 $$;
 -- +goose StatementEnd
 REVOKE EXECUTE ON FUNCTION revoke_changed_legacy_viewer_route() FROM PUBLIC;
-CREATE TRIGGER revoke_changed_legacy_viewer_route AFTER UPDATE OF owner_email, profile, template, services, session_mode ON schedules
+CREATE TRIGGER revoke_changed_legacy_viewer_route AFTER UPDATE OF id, deleted_at, owner_email, profile, template, services, session_mode ON schedules
   FOR EACH ROW WHEN (OLD.private_binding IS NULL AND
-    (OLD.owner_email, OLD.profile, OLD.template, OLD.services, OLD.session_mode)
-      IS DISTINCT FROM (NEW.owner_email, NEW.profile, NEW.template, NEW.services, NEW.session_mode))
+    (OLD.id, OLD.deleted_at, OLD.owner_email, OLD.profile, OLD.template, OLD.services, OLD.session_mode)
+      IS DISTINCT FROM (NEW.id, NEW.deleted_at, NEW.owner_email, NEW.profile, NEW.template, NEW.services, NEW.session_mode))
+  EXECUTE FUNCTION revoke_changed_legacy_viewer_route();
+CREATE TRIGGER revoke_deleted_legacy_viewer_route AFTER DELETE ON schedules
+  FOR EACH ROW WHEN (OLD.private_binding IS NULL)
   EXECUTE FUNCTION revoke_changed_legacy_viewer_route();
 
 -- The legacy viewer uses the existing legacy visibility branch for SELECT / row
@@ -77,6 +87,7 @@ ALTER POLICY schedules_access ON schedules
     ELSE private_binding IS NULL END);
 
 -- +goose Down
+DROP TRIGGER revoke_deleted_legacy_viewer_route ON schedules;
 DROP TRIGGER revoke_changed_legacy_viewer_route ON schedules;
 DROP FUNCTION revoke_changed_legacy_viewer_route();
 ALTER POLICY schedules_access ON schedules

@@ -46,7 +46,7 @@ func TestLegacyViewerExactCurrentMapping(t *testing.T) {
 	if _, err := admin.Exec(t.Context(), "ALTER FUNCTION revoke_changed_legacy_viewer_route() OWNER TO "+migrationOwner+"; ALTER TABLE legacy_schedule_viewer_enrollments OWNER TO "+migrationOwner); err != nil {
 		t.Fatal(err)
 	}
-	oldWriter := privateRole(t, admin, "space_fixture_old_legacy_writer", map[string]string{"schedules": "SELECT (id), UPDATE (owner_email)"})
+	oldWriter := privateRole(t, admin, "space_fixture_old_legacy_writer", map[string]string{"schedules": "SELECT (id), INSERT, DELETE, UPDATE (owner_email, deleted_at)"})
 	if err := server.Store.VerifySameDatabase(t.Context(), runtime); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +145,30 @@ func TestLegacyViewerExactCurrentMapping(t *testing.T) {
 	}
 	if _, err := registrar.Exec(t.Context(), enrollSQL, uuid.New(), old.ID, uuid.NewString(), "ambiguous.gen", evidence); err == nil {
 		t.Fatal("two current tenant mappings accepted")
+	}
+	if _, err := admin.Exec(t.Context(), "ALTER FUNCTION revoke_changed_legacy_viewer_route() OWNER TO CURRENT_USER"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.CheckLegacyViewerRole(t.Context()); err == nil {
+		t.Fatal("function/registry ownership drift passed startup")
+	}
+	if _, err := oldWriter.Exec(t.Context(), "UPDATE schedules SET owner_email='must-not-succeed@example.com' WHERE id=$1", old.ID); err == nil {
+		t.Fatal("route changed silently with a drifted trigger owner")
+	}
+	if _, err := admin.Exec(t.Context(), "ALTER FUNCTION revoke_changed_legacy_viewer_route() OWNER TO "+migrationOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(t.Context(), "ALTER TABLE schedules DISABLE TRIGGER revoke_deleted_legacy_viewer_route"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.CheckLegacyViewerRole(t.Context()); err == nil {
+		t.Fatal("disabled deletion trigger passed startup")
+	}
+	if _, err := admin.Exec(t.Context(), "ALTER TABLE schedules ENABLE TRIGGER revoke_deleted_legacy_viewer_route"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.CheckLegacyViewerRole(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	for _, headers := range []map[string]string{{"Authorization": "Bearer key"}, login(new("admin@example.com"))} {
 		request(t, publicHTTP, "GET", "/api/v1/schedules/"+old.ID.String(), "", headers, 200)
@@ -327,6 +351,31 @@ func TestLegacyViewerExactCurrentMapping(t *testing.T) {
 	}
 	call(observer, "GET", "/observe", "", scope, 404)
 	call(reader, "POST", "/read", makePermit(toDelete, legacyViewerDomain), scope, 403)
+	// These raw legacy writers predate the viewer. Restoring a deleted row
+	// or reusing its ID cannot restore the old mapping or block the writer.
+	if _, err := oldWriter.Exec(t.Context(), "UPDATE schedules SET deleted_at=NULL WHERE id=$1", second.ID); err != nil {
+		t.Fatal(err)
+	}
+	call(observer, "GET", "/observe", "", scope, 404)
+	scope.Binding = uuid.New()
+	if _, err := registrar.Exec(t.Context(), enrollSQL, scope.Binding, second.ID, scope.Workspace, scope.Agent, evidence); err != nil {
+		t.Fatal(err)
+	}
+	beforeHardDelete := observe()
+	if _, err := oldWriter.Exec(t.Context(), "DELETE FROM schedules WHERE id=$1", second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldWriter.Exec(t.Context(), `INSERT INTO schedules(id,name,prompt,cron,timezone,status,session_mode,profile,template,services,created_at,updated_at,cron_started_at)
+ VALUES($1,$2,$3,$4,$5,'paused','new',$6,$7,$8,now(),now(),now())`, second.ID, second.Name, second.Prompt, second.Cron, second.Timezone, second.Profile, second.Template, second.Services); err != nil {
+		t.Fatal(err)
+	}
+	call(observer, "GET", "/observe", "", scope, 404)
+	call(reader, "POST", "/read", makePermit(beforeHardDelete, legacyViewerDomain), scope, 403)
+	scope.Binding = uuid.New()
+	if _, err := registrar.Exec(t.Context(), enrollSQL, scope.Binding, second.ID, scope.Workspace, scope.Agent, evidence); err != nil {
+		t.Fatal(err)
+	}
+	call(reader, "POST", "/read", makePermit(observe(), legacyViewerDomain), scope, 200)
 	db := stdlib.OpenDBFromPool(admin)
 	defer func() { _ = db.Close() }()
 	provider, err := migrate.Provider(db, "../../migrations")
