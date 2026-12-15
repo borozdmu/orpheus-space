@@ -336,6 +336,14 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 // CheckRole rejects unsafe runtime identities. It cannot certify disconnected
 // old processes or provision database grants; those are rollout requirements.
 func (s *Store) CheckRole(ctx context.Context, expected string) error {
+	return checkRole(ctx, s.Pool, expected)
+}
+
+type rowQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func checkRole(ctx context.Context, q rowQuerier, expected string) error {
 	const check = `WITH protected AS (
 	  SELECT c.oid, c.relowner, c.relrowsecurity, c.relforcerowsecurity, c.relname
 	  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -355,7 +363,7 @@ func (s *Store) CheckRole(ctx context.Context, expected string) error {
 	 FROM pg_roles r WHERE r.rolname=current_user`
 	var actual string
 	var safe bool
-	if err := s.Pool.QueryRow(ctx, check).Scan(&actual, &safe); err != nil {
+	if err := q.QueryRow(ctx, check).Scan(&actual, &safe); err != nil {
 		return err
 	}
 	if !safe || (expected != "" && expected != actual) || (expected == "" && (actual == "space_private_worker" || actual == "space_private_api" || actual == PrivateViewerRole || actual == PrivateReceiptReaderRole || actual == LegacyViewerRole || actual == LegacyRegistrarRole)) {
@@ -369,7 +377,40 @@ const PrivateReceiptReaderRole = "space_private_receipt_reader"
 // CheckPrivateReceiptReaderRole fails closed unless all protected tables are
 // non-mutating and this identity cannot read occurrence history.
 func (s *Store) CheckPrivateReceiptReaderRole(ctx context.Context) error {
-	if err := s.CheckRole(ctx, PrivateReceiptReaderRole); err != nil {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := checkPrivateReceiptReader(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+const privateReceiptReaderDigestViewDefinition = "SELECT o.id, o.schedule_id, encode(sha256(o.request_body), 'hex'::text) AS request_body_sha256 FROM (schedule_occurrences o JOIN schedules s ON ((s.id = o.schedule_id))) WHERE ((s.private_binding IS NOT NULL) AND (s.deleted_at IS NULL))"
+
+var viewDefinitionSpace = regexp.MustCompile(`\s+`)
+
+func normalizeViewDefinition(def string) string {
+	def = strings.TrimSpace(def)
+	def = strings.TrimSuffix(def, ";")
+	return viewDefinitionSpace.ReplaceAllString(def, " ")
+}
+
+// lockPrivateReceiptReaderDigestView acquires ACCESS SHARE on the view without
+// reading any rows. The lock is held until the surrounding transaction ends,
+// blocking concurrent DDL between the catalog fence and the verified read.
+func lockPrivateReceiptReaderDigestView(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, "SELECT id, schedule_id, request_body_sha256 FROM private_receipt_reader_occurrence_digests LIMIT 0")
+	return err
+}
+
+func checkPrivateReceiptReader(ctx context.Context, tx pgx.Tx) error {
+	if err := lockPrivateReceiptReaderDigestView(ctx, tx); err != nil {
+		return err
+	}
+	if err := checkRole(ctx, tx, PrivateReceiptReaderRole); err != nil {
 		return err
 	}
 	const check = `SELECT
@@ -394,46 +435,104 @@ func (s *Store) CheckPrivateReceiptReaderRole(ctx context.Context) error {
 	    WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','f')
 	      AND (has_table_privilege(current_user, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
 	        OR has_any_column_privilege(current_user, c.oid, 'INSERT,UPDATE,REFERENCES')
-	        OR (c.relname NOT IN ('schedules','private_schedule_receipts','schedule_occurrences') AND
+	        OR (c.relname NOT IN ('schedules','private_schedule_receipts','schedule_occurrences','private_receipt_reader_occurrence_digests') AND
 	           (has_table_privilege(current_user, c.oid, 'SELECT') OR has_any_column_privilege(current_user, c.oid, 'SELECT')))))`
 	var safe bool
-	if err := s.Pool.QueryRow(ctx, check).Scan(&safe); err != nil {
+	if err := tx.QueryRow(ctx, check).Scan(&safe); err != nil {
 		return err
 	}
 	if !safe {
 		return errors.New("private receipt reader role is not read-only")
 	}
+	const viewCheck = `SELECT
+	  (SELECT count(*) FROM pg_class v JOIN pg_namespace n ON n.oid=v.relnamespace JOIN pg_roles o ON o.oid=v.relowner
+	   WHERE n.nspname=current_schema() AND v.relname='private_receipt_reader_occurrence_digests'
+	     AND v.relkind='v'
+	     AND o.rolname='space_private_api'
+	     AND NOT o.rolsuper AND NOT o.rolbypassrls AND NOT o.rolcreaterole AND NOT o.rolcreatedb AND NOT o.rolreplication
+	     AND NOT EXISTS (SELECT 1 FROM pg_roles p WHERE p.oid<>o.oid AND pg_has_role(o.oid,p.oid,'MEMBER'))
+	     AND NOT has_schema_privilege(o.oid, n.oid, 'CREATE')
+	     AND NOT has_database_privilege(o.oid, current_database(), 'CREATE')
+	     AND COALESCE(v.reloptions, ARRAY[]::text[]) = ARRAY['security_barrier=true']::text[]
+	     AND (SELECT count(*) FROM pg_attribute a WHERE a.attrelid=v.oid AND a.attnum>0 AND NOT a.attisdropped)=3
+	     AND (SELECT count(*) FROM pg_attribute a WHERE a.attrelid=v.oid AND a.attnum>0 AND NOT a.attisdropped
+	          AND ((a.attname='id' AND a.atttypid='uuid'::regtype)
+	            OR (a.attname='schedule_id' AND a.atttypid='uuid'::regtype)
+	            OR (a.attname='request_body_sha256' AND a.atttypid='text'::regtype)))=3
+	     AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=v.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attacl IS NOT NULL)
+	     AND has_table_privilege(current_user, v.oid, 'SELECT')
+	     AND NOT has_table_privilege(current_user, v.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+	     AND NOT has_any_column_privilege(current_user, v.oid, 'INSERT,UPDATE,REFERENCES')
+	     AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(v.relacl, pg_catalog.acldefault('r', v.relowner))) x
+	        WHERE x.grantee <> v.relowner
+	          AND (x.grantee <> (SELECT r.oid FROM pg_roles r WHERE r.rolname=current_user)
+	               OR x.privilege_type <> 'SELECT' OR x.is_grantable))
+	  ) = 1`
+	if err := tx.QueryRow(ctx, viewCheck).Scan(&safe); err != nil {
+		return err
+	}
+	if !safe {
+		return errors.New("private receipt reader digest view does not meet the read-only fence")
+	}
+	var definition string
+	const viewDefinition = `SELECT pg_get_viewdef(v.oid, false)
+	  FROM pg_class v JOIN pg_namespace n ON n.oid=v.relnamespace
+	  WHERE n.nspname=current_schema() AND v.relname='private_receipt_reader_occurrence_digests' AND v.relkind='v'`
+	if err := tx.QueryRow(ctx, viewDefinition).Scan(&definition); err != nil {
+		return err
+	}
+	if normalizeViewDefinition(definition) != privateReceiptReaderDigestViewDefinition {
+		return errors.New("private receipt reader digest view does not meet the read-only fence")
+	}
 	return nil
 }
 
 type PrivateReceiptReaderOccurrence struct {
-	ID              uuid.UUID  `json:"id"`
-	ScheduleID      uuid.UUID  `json:"schedule_id"`
-	ScheduledAt     time.Time  `json:"scheduled_at"`
-	State           string     `json:"state"`
-	SessionID       *uuid.UUID `json:"session_id"`
-	RunID           *uuid.UUID `json:"run_id"`
-	PrivateRevision *string    `json:"private_revision"`
-	RequestKey      uuid.UUID  `json:"request_key"`
-	Fingerprint     *string    `json:"fingerprint"`
+	ID                uuid.UUID  `json:"id"`
+	ScheduleID        uuid.UUID  `json:"schedule_id"`
+	ScheduledAt       time.Time  `json:"scheduled_at"`
+	State             string     `json:"state"`
+	SessionID         *uuid.UUID `json:"session_id"`
+	RunID             *uuid.UUID `json:"run_id"`
+	PrivateRevision   *string    `json:"private_revision"`
+	RequestKey        uuid.UUID  `json:"request_key"`
+	Fingerprint       *string    `json:"fingerprint"`
+	RequestBodySHA256 *string    `json:"request_body_sha256"`
 }
 
-// GetPrivateReceiptReaderOccurrence deliberately never selects request_body.
+// GetPrivateReceiptReaderOccurrence deliberately never selects request_body;
+// it returns only the SQL-computed digest from the read-only security barrier view.
 // The signed registration, current schedule revision and current audience must
 // still be verified independently by the root caller.
 func (s *Store) GetPrivateReceiptReaderOccurrence(ctx context.Context, scope PrivateScope, id, occurrenceID uuid.UUID) (PrivateReceiptReaderOccurrence, error) {
 	var out PrivateReceiptReaderOccurrence
-	const query = `SELECT o.id,o.schedule_id,o.scheduled_at,o.state,o.session_id,o.run_id,o.private_revision,o.request_key,o.fingerprint
-	 FROM schedule_occurrences o JOIN schedules s ON s.id=o.schedule_id
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := checkPrivateReceiptReader(ctx, tx); err != nil {
+		return out, err
+	}
+	const query = `SELECT o.id,o.schedule_id,o.scheduled_at,o.state,o.session_id,o.run_id,o.private_revision,o.request_key,o.fingerprint,d.request_body_sha256
+	 FROM schedule_occurrences o
+	 JOIN schedules s ON s.id=o.schedule_id
+	 JOIN private_receipt_reader_occurrence_digests d ON d.id=o.id AND d.schedule_id=o.schedule_id
 	 WHERE s.id=$1 AND s.private_binding=$2 AND s.private_workspace=$3 AND s.private_agent=$4
 	 AND s.deleted_at IS NULL AND o.id=$5`
-	err := s.Pool.QueryRow(ctx, query, id, scope.Binding, scope.Workspace, scope.Agent, occurrenceID).Scan(
+	err = tx.QueryRow(ctx, query, id, scope.Binding, scope.Workspace, scope.Agent, occurrenceID).Scan(
 		&out.ID, &out.ScheduleID, &out.ScheduledAt, &out.State, &out.SessionID, &out.RunID,
-		&out.PrivateRevision, &out.RequestKey, &out.Fingerprint)
+		&out.PrivateRevision, &out.RequestKey, &out.Fingerprint, &out.RequestBodySHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, schedule.Fail(404, "occurrence_not_found", "Occurrence not found.")
 	}
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 // SameReceiptDatabase rejects standby, different clusters, databases and

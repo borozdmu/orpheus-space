@@ -8,15 +8,20 @@
 использовать как gateway key. Разрешены только POST проверки create-receipt,
 GET точной карточки и GET конкретной occurrence по её ID; список и результат
 occurrences недоступны. Workspace, agent и binding проверяются как обычно.
-Capability `space-private-receipt-reader.v2` явно объявляет формат точечной
-occurrence `exact-v1`; она отличается от обычной карточки истории и не должна
-передаваться старому клиенту истории как совместимая структура.
+Capability `space-private-receipt-reader.v3` явно объявляет формат точечной
+occurrence `exact-v2`; она отличается от обычной карточки истории и не должна
+передаваться старому клиенту истории как совместимая структура. Помимо прежних
+полей она возвращает `request_body_sha256` — SHA-256 фактически подготовленных
+байтов `request_body`, вычисленный SQL, а не `fingerprint`; тело не раскрывается.
 Существующие gateway peers и их права не меняются.
 
-После миграций 18 и 20 оператор отдельно создаёт непривилегированный login
+После миграций 18, 20 и 21 оператор отдельно создаёт непривилегированный login
 `space_private_receipt_reader` с SELECT на `schedules` и `private_schedule_receipts`,
 а в `schedule_occurrences` — только на колонки `id`, `schedule_id`, `scheduled_at`,
 `state`, `session_id`, `run_id`, `private_revision`, `request_key`, `fingerprint`.
+Оператор переназначает owner view `private_receipt_reader_occurrence_digests`
+(`security_barrier=true`) на `space_private_api` без superuser, CREATE и
+rolbypassrls и явно выдаёт `SELECT` на эту view только читателю.
 `request_body` и остальные колонки недоступны; остальные права и доступ к sequences
 не выдаются. `private_revision` позволяет потребителю сверить ревизию, при которой
 подготовлен запуск, с текущей карточкой, но не делает эту проверку атомарной. Роль
@@ -57,6 +62,8 @@ Both mutations and receipt lookups require one canonical, nonzero `Idempotency-K
 ## Native worker and output scope
 
 Private execution is disabled unless the operator explicitly sets `ORPHEUS_PRIVATE_EXECUTION_VERIFIED=true` on both the private API and new worker. The existing worker uses the same planner, occurrence state and old Core `POST /api/v1/sessions`; no signed occurrence, Core Actions, new scheduler, or reuse. A paused or unactivated cron is not planned. Before an outbound attempt, the worker takes the same schedule lock as the editor and checks the exact revision prepared for that occurrence. An edit or pause that commits first fences that prepared request. An ambiguous outbound outcome is never resubmitted on the private path, even if its revision is unchanged. The nonterminal occurrence blocks later slots until an operator reconciles against authoritative Core evidence; this release has no automatic reconciliation path. An edit or pause does not recall an attempt already admitted, any accepted Core run, or data already processed. Use the same external revision epoch on all API and worker replicas.
+
+When `ORPHEUS_PRIVATE_EXECUTION_VERIFIED=true`, the worker additionally requires `ORPHEUS_PRIVATE_WORKER_URL` and a non-empty `ORPHEUS_PRIVATE_WORKER_API_KEY` different from `ORPHEUS_API_KEY`; configured values are never logged. The URL must be exactly `http://127.0.0.1:<1024..65535>`, with no path, query, fragment or userinfo: this is the loopback listener opened by Box `RootNativeRuntime.listen` in the same network namespace. Missing or invalid settings fail worker startup before any private send. Private occurrences dispatch, observe accepted runs and reconcile `session_busy` only through this endpoint; failure there never falls back to the ordinary Core. Legacy occurrences continue through `ORPHEUS_BASE_URL`/`ORPHEUS_API_KEY` in the same process. Without the verified flag, old workers ignore the new settings and behave unchanged.
 
 See the [private OpenAPI](../api/private-schedules.openapi.yaml) for the full gateway wire.
 

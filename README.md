@@ -283,6 +283,7 @@ configure administrators to retain browser management of shared schedules.
 | Environment | Purpose |
 | --- | --- |
 | `ORPHEUS_BASE_URL`, `ORPHEUS_API_KEY` | Core origin/key for dispatch, polling and explicit results |
+| `ORPHEUS_PRIVATE_WORKER_URL`, `ORPHEUS_PRIVATE_WORKER_API_KEY` | Worker-only private dispatch endpoint/key, required together when `ORPHEUS_PRIVATE_EXECUTION_VERIFIED=true`; exact `http://127.0.0.1:<1024..65535>`, independent key, no fallback to ordinary Core |
 | `DATABASE_URL` | Space's PostgreSQL DSN; required |
 | `PUBLIC_API_KEYS` | JSON array of Space Bearer keys |
 | `ORPHEUS_BROWSER_AUTH` | `api_only` (default), explicit local `anonymous`, or `saml` |

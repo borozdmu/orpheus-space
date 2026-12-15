@@ -194,3 +194,56 @@ func TestWorkerDoesNotLoadSAML(t *testing.T) {
 		t.Fatal("worker accepted unknown mode")
 	}
 }
+
+func TestPrivateWorkerEndpointConfiguration(t *testing.T) {
+	fixture(t)
+	t.Setenv("ORPHEUS_BASE_URL", "http://core.test")
+	t.Setenv("ORPHEUS_API_KEY", "core-secret")
+	t.Setenv("ORPHEUS_PRIVATE_EXECUTION_VERIFIED", "false")
+	t.Setenv("ORPHEUS_PRIVATE_WORKER_URL", "https://invalid.example")
+	t.Setenv("ORPHEUS_PRIVATE_WORKER_API_KEY", "core-secret")
+	cfg, err := LoadWorker()
+	if err != nil || cfg.PrivateWorkerURL != "" || cfg.PrivateWorkerAPIKey != "" {
+		t.Fatal("disabled private execution changed legacy worker configuration", cfg, err)
+	}
+	t.Setenv("ORPHEUS_PRIVATE_EXECUTION_VERIFIED", "true")
+	for _, tc := range []struct {
+		name, rawURL, key string
+		valid             bool
+	}{
+		{"valid-low", "http://127.0.0.1:1024", "private-secret", true},
+		{"valid-high", "http://127.0.0.1:65535", "private-secret", true},
+		{"missing-url", "", "private-secret", false},
+		{"missing-key", "http://127.0.0.1:19447", "", false},
+		{"blank-key", "http://127.0.0.1:19447", "   ", false},
+		{"shared-key", "http://127.0.0.1:19447", "core-secret", false},
+		{"https", "https://127.0.0.1:19447", "private-secret", false},
+		{"hostname", "http://localhost:19447", "private-secret", false},
+		{"other-loopback", "http://127.0.0.2:19447", "private-secret", false},
+		{"ipv6", "http://[::1]:19447", "private-secret", false},
+		{"port-low", "http://127.0.0.1:1023", "private-secret", false},
+		{"port-high", "http://127.0.0.1:65536", "private-secret", false},
+		{"port-zero", "http://127.0.0.1:0", "private-secret", false},
+		{"port-leading-zero", "http://127.0.0.1:019447", "private-secret", false},
+		{"path", "http://127.0.0.1:19447/api", "private-secret", false},
+		{"slash", "http://127.0.0.1:19447/", "private-secret", false},
+		{"query", "http://127.0.0.1:19447?x=1", "private-secret", false},
+		{"fragment", "http://127.0.0.1:19447#x", "private-secret", false},
+		{"userinfo", "http://user@127.0.0.1:19447", "private-secret", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ORPHEUS_PRIVATE_WORKER_URL", tc.rawURL)
+			t.Setenv("ORPHEUS_PRIVATE_WORKER_API_KEY", tc.key)
+			cfg, err := LoadWorker()
+			if (err == nil) != tc.valid {
+				t.Fatalf("%#v %v", cfg, err)
+			}
+			if tc.valid && (cfg.PrivateWorkerURL != tc.rawURL || cfg.PrivateWorkerAPIKey != tc.key) {
+				t.Fatal(cfg)
+			}
+			if err != nil && (strings.Contains(err.Error(), "private-secret") || strings.Contains(err.Error(), "core-secret")) {
+				t.Fatal("private configuration error leaked the secret")
+			}
+		})
+	}
+}

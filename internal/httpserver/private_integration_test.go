@@ -188,6 +188,23 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	if err := store.SameReceiptDatabase(t.Context(), storage, &store.Store{Pool: otherSchemaDB}); err == nil {
 		t.Fatal("different schema accepted")
 	}
+	viewName := pgx.Identifier{readerSchema, "private_receipt_reader_occurrence_digests"}.Sanitize()
+	schemaName := pgx.Identifier{readerSchema}.Sanitize()
+	apiRole := pgx.Identifier{"space_private_api"}.Sanitize()
+	readerRole := pgx.Identifier{store.PrivateReceiptReaderRole}.Sanitize()
+	if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err == nil {
+		t.Fatal("receipt reader accepted without the operator-owned digest view")
+	}
+	for _, statement := range []string{
+		"GRANT CREATE ON SCHEMA " + schemaName + " TO " + apiRole,
+		"ALTER VIEW " + viewName + " OWNER TO " + apiRole,
+		"REVOKE CREATE ON SCHEMA " + schemaName + " FROM " + apiRole,
+		"GRANT SELECT ON " + viewName + " TO " + readerRole,
+	} {
+		if _, err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +244,27 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	if _, err := admin.Exec(t.Context(), "REVOKE UPDATE ON schedule_occurrences FROM space_private_receipt_reader"); err != nil {
 		t.Fatal(err)
 	}
+	expectReaderRejected := func(label, apply, revert string) {
+		t.Helper()
+		if _, err := admin.Exec(t.Context(), apply); err != nil {
+			t.Fatal(label, err)
+		}
+		defer func() {
+			if _, err := admin.Exec(context.Background(), revert); err != nil {
+				t.Error(label, err)
+			}
+		}()
+		if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err == nil {
+			t.Fatalf("receipt reader accepted %s", label)
+		}
+	}
+	expectReaderRejected("digest view update", "GRANT UPDATE ON "+viewName+" TO "+readerRole, "REVOKE UPDATE ON "+viewName+" FROM "+readerRole)
+	expectReaderRejected("digest view public grant", "GRANT SELECT ON "+viewName+" TO PUBLIC", "REVOKE SELECT ON "+viewName+" FROM PUBLIC")
+	expectReaderRejected("digest view barrier", "ALTER VIEW "+viewName+" SET (security_barrier=false)", "ALTER VIEW "+viewName+" SET (security_barrier=true)")
+	expectReaderRejected("digest view columns", "ALTER VIEW "+viewName+" RENAME COLUMN request_body_sha256 TO request_body_value", "ALTER VIEW "+viewName+" RENAME COLUMN request_body_value TO request_body_sha256")
+	originalDigestView := "CREATE OR REPLACE VIEW " + viewName + " WITH (security_barrier=true) AS SELECT o.id, o.schedule_id, pg_catalog.encode(pg_catalog.sha256(o.request_body),'hex') AS request_body_sha256 FROM schedule_occurrences o JOIN schedules s ON s.id = o.schedule_id WHERE s.private_binding IS NOT NULL AND s.deleted_at IS NULL"
+	// Changes the value without removing any of the old definition substrings.
+	alteredDigestView := strings.Replace(originalDigestView, "'hex') AS", "'hex') || '0'::text AS", 1)
 	if err := storage.CheckRole(t.Context(), "space_private_api"); err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +388,6 @@ func TestPrivateGatewayRollout(t *testing.T) {
 		method, suffix, ws, ak, bind, body, key string
 		want                                    int
 	}{
-		{"GET", "/receipt-reader-capabilities", workspace, agent, binding, "", "", 200},
 		{"POST", "/create-receipt", workspace, agent, binding, primary, createKey, 200},
 		{"GET", path, workspace, agent, binding, "", "", 200},
 		{"POST", "", workspace, agent, binding, primary, createKey, 403},
@@ -366,6 +403,10 @@ func TestPrivateGatewayRollout(t *testing.T) {
 		if err != nil || code != check.want {
 			t.Fatalf("receipt reader %s %s got %d (%v); want %d", check.method, check.suffix, code, err, check.want)
 		}
+	}
+	if code, capability, _, err := callWith(reader, "GET", "/receipt-reader-capabilities", "", "", "", workspace, agent, binding); err != nil || code != 200 ||
+		string(capability) != `{"schema":"space-private-receipt-reader.v3","writable":false,"occurrence":"exact-v2"}` {
+		t.Fatal("receipt reader did not advertise the exact capability", code, string(capability), err)
 	}
 	if code, _, _, err := call("GET", "/receipt-reader-capabilities", "", "", "", workspace, agent, binding); err != nil || code != 404 {
 		t.Fatal("writer certificate falsely advertised the read-only reader role", code, err)
@@ -567,19 +608,48 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if err != nil || len(after.Items) != 1 || after.Items[0].ID != legacyTask.ID || after.NextCursor != nil {
 		t.Fatal("private row affected public page", after, err)
 	}
-	testPrivateDispatch(t, wrk, row.ID, occurrenceID, binding, activeRev, epoch, at, prompt, editedModel)
+	sentDigest := testPrivateDispatch(t, wrk, row.ID, occurrenceID, binding, activeRev, epoch, at, prompt, editedModel)
 	readerCode, occurrenceBody, _, err := callWith(reader, "GET", readerOccPath, "", "", "", workspace, agent, binding)
 	var readerOccurrence store.PrivateReceiptReaderOccurrence
 	if err != nil || readerCode != 200 || json.Unmarshal(occurrenceBody, &readerOccurrence) != nil ||
 		readerOccurrence.PrivateRevision == nil || *readerOccurrence.PrivateRevision != activeRev ||
-		readerOccurrence.RequestKey == uuid.Nil || bytes.Contains(occurrenceBody, []byte("request_body")) {
+		readerOccurrence.RequestKey == uuid.Nil || readerOccurrence.RequestBodySHA256 == nil ||
+		sentDigest == "" || *readerOccurrence.RequestBodySHA256 != sentDigest ||
+		readerOccurrence.Fingerprint == nil || *readerOccurrence.Fingerprint == sentDigest ||
+		bytes.Contains(occurrenceBody, []byte(`"request_body":`)) || bytes.Contains(occurrenceBody, []byte(prompt)) {
 		t.Fatal("reader did not receive the exact prepared occurrence revision", readerCode, err)
 	}
+	t.Run("tampered_digest_view", func(t *testing.T) {
+		if _, err := admin.Exec(t.Context(), alteredDigestView); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := admin.Exec(context.Background(), originalDigestView); err != nil {
+				t.Error(err)
+			}
+		})
+		var altered string
+		if err := readerDB.QueryRow(t.Context(), "SELECT request_body_sha256 FROM "+viewName+" WHERE id=$1 AND schedule_id=$2", occurrenceID, row.ID).Scan(&altered); err != nil || altered != sentDigest+"0" {
+			t.Fatal("fixture did not change the stored request digest", err)
+		}
+		if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err == nil {
+			t.Error("receipt reader accepted the tampered digest view")
+		}
+		if _, err := readerStore.GetPrivateReceiptReaderOccurrence(t.Context(), scope, row.ID, occurrenceID); err == nil {
+			t.Error("actual occurrence GET accepted the tampered digest view")
+		}
+		if code, _, _, err := callWith(reader, "GET", readerOccPath, "", "", "", workspace, agent, binding); err != nil || code != 503 {
+			t.Error("HTTP occurrence GET did not reject the tampered digest view", code, err)
+		}
+	})
+	expectReaderRejected("digest view invoker", "ALTER VIEW "+viewName+" SET (security_invoker=true)", "ALTER VIEW "+viewName+" RESET (security_invoker)")
+	expectReaderRejected("digest view owner membership", "GRANT space_private_worker TO "+apiRole, "REVOKE space_private_worker FROM "+apiRole)
 	_, editedAfterDispatch := assert("PATCH", path, `{"name":"changed after dispatch"}`, uuid.NewString(), activeRev, workspace, agent, binding, 200)
 	codeAfterEdit, afterEditOccurrence, _, err := callWith(reader, "GET", readerOccPath, "", "", "", workspace, agent, binding)
 	var afterEdit store.PrivateReceiptReaderOccurrence
 	if err != nil || codeAfterEdit != 200 || json.Unmarshal(afterEditOccurrence, &afterEdit) != nil || afterEdit.PrivateRevision == nil ||
-		*afterEdit.PrivateRevision != activeRev || *afterEdit.PrivateRevision == editedAfterDispatch {
+		*afterEdit.PrivateRevision != activeRev || *afterEdit.PrivateRevision == editedAfterDispatch ||
+		afterEdit.RequestBodySHA256 == nil || *afterEdit.RequestBodySHA256 != sentDigest {
 		t.Fatal("re-read lost the prepared revision after editing", codeAfterEdit, err)
 	}
 	activeRev = editedAfterDispatch
@@ -688,14 +758,16 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	}
 }
 
-func testPrivateDispatch(t *testing.T, storage *store.Store, scheduleID, occurrenceID uuid.UUID, binding, revision, epoch string, now time.Time, prompt, model string) {
+func testPrivateDispatch(t *testing.T, storage *store.Store, scheduleID, occurrenceID uuid.UUID, binding, revision, epoch string, now time.Time, prompt, model string) string {
 	t.Helper()
 	var calls atomic.Int32
+	var sentDigest atomic.Value
 	sid, rid := uuid.New(), uuid.New()
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method {
 		case http.MethodPost:
+			raw, readErr := io.ReadAll(r.Body)
 			var input struct {
 				Multiple      bool                    `json:"allow_multiple_runs"`
 				Env           map[string]string       `json:"env"`
@@ -707,10 +779,12 @@ func testPrivateDispatch(t *testing.T, storage *store.Store, scheduleID, occurre
 				} `json:"configuration"`
 			}
 			var env map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Configuration.Agent.Model == nil || *input.Configuration.Agent.Model != model || len(input.Messages) != 1 || !strings.HasSuffix(input.Messages[0].Text, prompt) || input.Multiple || r.URL.Path != "/api/v1/sessions" || r.Header.Get("Idempotency-Key") == "" || json.Unmarshal([]byte(input.Env["ORPHEUS_SPACE_CONTEXT"]), &env) != nil || env["binding_id"] != binding || env["schedule_revision"] != revision || env["schedule_id"] != scheduleID.String() || env["occurrence_id"] != occurrenceID.String() {
+			if readErr != nil || json.Unmarshal(raw, &input) != nil || input.Configuration.Agent.Model == nil || *input.Configuration.Agent.Model != model || len(input.Messages) != 1 || !strings.HasSuffix(input.Messages[0].Text, prompt) || input.Multiple || r.URL.Path != "/api/v1/sessions" || r.Header.Get("Idempotency-Key") == "" || json.Unmarshal([]byte(input.Env["ORPHEUS_SPACE_CONTEXT"]), &env) != nil || env["binding_id"] != binding || env["schedule_revision"] != revision || env["schedule_id"] != scheduleID.String() || env["occurrence_id"] != occurrenceID.String() {
 				w.WriteHeader(422)
 				return
 			}
+			sum := sha256.Sum256(raw)
+			sentDigest.Store(hex.EncodeToString(sum[:]))
 			calls.Add(1)
 			w.WriteHeader(202)
 			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": sid, "run_id": rid})
@@ -723,14 +797,35 @@ func testPrivateDispatch(t *testing.T, storage *store.Store, scheduleID, occurre
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &worker.Worker{Store: storage, Core: coreClient, Now: func() time.Time { return now }, Build: worker.Builder(config.Config{RevisionEpoch: epoch})}
+	var privateKey uuid.UUID
+	if err := storage.Pool.QueryRow(t.Context(), "SELECT request_key FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(&privateKey); err != nil {
+		t.Fatal(err)
+	}
+	ordinaryCalls := new(atomic.Int32)
+	ordinaryPrivate := new(atomic.Int32)
+	ordinary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.Header.Get("Idempotency-Key") == privateKey.String() || bytes.Contains(raw, []byte(occurrenceID.String())) {
+			ordinaryPrivate.Add(1)
+		}
+		ordinaryCalls.Add(1)
+		w.WriteHeader(503)
+	}))
+	defer ordinary.Close()
+	ordinaryClient, err := core.New(ordinary.URL, "unexpected-legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &worker.Worker{Store: storage, Core: ordinaryClient, PrivateCore: coreClient, Now: func() time.Time { return now }, Build: worker.Builder(config.Config{RevisionEpoch: epoch})}
 	if err := w.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var state string
-	if err := storage.Pool.QueryRow(t.Context(), "SELECT state FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(&state); err != nil || state != "accepted" || calls.Load() != 1 {
-		t.Fatal("private occurrence not accepted on old Core contract", state, calls.Load(), err)
+	if err := storage.Pool.QueryRow(t.Context(), "SELECT state FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(&state); err != nil || state != "accepted" || calls.Load() != 1 || ordinaryPrivate.Load() != 0 {
+		t.Fatal("private occurrence not accepted on old Core contract", state, calls.Load(), ordinaryCalls.Load(), err)
 	}
+	digest, _ := sentDigest.Load().(string)
+	return digest
 }
 
 func testUncertainPrivateDispatch(t *testing.T, gateway, scheduler *store.Store, task scheduleView, scope store.PrivateScope, revision, epoch string, now time.Time) {
@@ -787,13 +882,32 @@ func testUncertainPrivateDispatch(t *testing.T, gateway, scheduler *store.Store,
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &worker.Worker{Store: scheduler, Core: client, Now: func() time.Time { return next }, Build: worker.Builder(config.Config{RevisionEpoch: epoch})}
+	var privateKey uuid.UUID
+	if err := scheduler.Pool.QueryRow(t.Context(), "SELECT request_key FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(&privateKey); err != nil {
+		t.Fatal(err)
+	}
+	ordinaryCalls := new(atomic.Int32)
+	ordinaryPrivate := new(atomic.Int32)
+	ordinary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.Header.Get("Idempotency-Key") == privateKey.String() || bytes.Contains(raw, []byte(occurrenceID.String())) {
+			ordinaryPrivate.Add(1)
+		}
+		ordinaryCalls.Add(1)
+		w.WriteHeader(503)
+	}))
+	defer ordinary.Close()
+	ordinaryClient, err := core.New(ordinary.URL, "unexpected-legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &worker.Worker{Store: scheduler, Core: ordinaryClient, PrivateCore: client, Now: func() time.Time { return next }, Build: worker.Builder(config.Config{RevisionEpoch: epoch})}
 	if err := w.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var uncertain bool
-	if err := scheduler.Pool.QueryRow(t.Context(), "SELECT uncertain FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(&uncertain); err != nil || !uncertain || sends.Load() != 1 {
-		t.Fatal("missing ambiguous acceptance", uncertain, sends.Load(), err)
+	if err := scheduler.Pool.QueryRow(t.Context(), "SELECT uncertain FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(&uncertain); err != nil || !uncertain || sends.Load() != 1 || ordinaryPrivate.Load() != 0 {
+		t.Fatal("missing ambiguous acceptance", uncertain, sends.Load(), ordinaryCalls.Load(), err)
 	}
 	revision = change(pause, revision)
 	revision = change(`{"name":"new revision"}`, revision)

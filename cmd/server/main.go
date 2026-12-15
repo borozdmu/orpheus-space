@@ -217,6 +217,12 @@ func runWorker(ctx context.Context, cfg config.Config) (result error) {
 			result = nil
 		}
 	}()
+	privateExecution := privateExecutionEnabled()
+	if privateExecution {
+		if err := config.ValidatePrivateWorkerEndpoint(cfg.PrivateWorkerURL, cfg.PrivateWorkerAPIKey, cfg.CoreAPIKey); err != nil {
+			return fail("configuration", err.Error(), err)
+		}
+	}
 	pc, err := config.DatabasePoolConfig(cfg.DatabaseURL)
 	if err != nil {
 		return fail("database", "invalid database configuration", err)
@@ -239,7 +245,8 @@ func runWorker(ctx context.Context, cfg config.Config) (result error) {
 	if err != nil {
 		return fail("core_client", "cannot initialize core client", err)
 	}
-	storage := &store.Store{Pool: pool, PrivateExecution: privateExecutionEnabled(), PrivateEpoch: cfg.RevisionEpoch}
+	storage := &store.Store{Pool: pool, PrivateExecution: privateExecution, PrivateEpoch: cfg.RevisionEpoch}
+	var privateCore worker.Core
 	if storage.PrivateExecution {
 		if cfg.RevisionEpoch == "" {
 			return errors.New("private schedule execution requires a revision epoch")
@@ -247,8 +254,14 @@ func runWorker(ctx context.Context, cfg config.Config) (result error) {
 		if err = storage.CheckRole(ctx, "space_private_worker"); err != nil {
 			return fail("private_schedules", "database writer fence is not ready", err)
 		}
+		var privateClient *core.Client
+		privateClient, err = core.New(cfg.PrivateWorkerURL, cfg.PrivateWorkerAPIKey)
+		if err != nil {
+			return fail("core_client", "cannot initialize private core client", err)
+		}
+		privateCore = privateClient
 	}
-	w := &worker.Worker{Store: storage, Core: client, Build: worker.Builder(cfg), Poll: cfg.WorkerPoll}
+	w := &worker.Worker{Store: storage, Core: client, PrivateCore: privateCore, Build: worker.Builder(cfg), Poll: cfg.WorkerPoll}
 	workerCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	listener, err := net.Listen("tcp", cfg.SystemAddress)

@@ -34,19 +34,21 @@ type Execution struct {
 	} `toml:"limits"`
 }
 type Config struct {
-	CoreURL         string
-	CoreAPIKey      string
-	DatabaseURL     string
-	MigrationsDir   string
-	APIAddress      string
-	SystemAddress   string
-	Auth            BrowserAuth
-	PublicAPIKeys   []string
-	MaxRequestBytes int64
-	RevisionEpoch   string
-	WorkerPoll      time.Duration
-	Execution       Execution
-	Access          Access
+	CoreURL             string
+	CoreAPIKey          string
+	PrivateWorkerURL    string
+	PrivateWorkerAPIKey string
+	DatabaseURL         string
+	MigrationsDir       string
+	APIAddress          string
+	SystemAddress       string
+	Auth                BrowserAuth
+	PublicAPIKeys       []string
+	MaxRequestBytes     int64
+	RevisionEpoch       string
+	WorkerPoll          time.Duration
+	Execution           Execution
+	Access              Access
 }
 
 type Access struct {
@@ -65,10 +67,41 @@ func FilePath() string { return env("ORPHEUS_CONFIG_FILE", "orpheus-space.toml")
 
 func Load() (Config, error)       { return load(true) }
 func LoadWorker() (Config, error) { return load(false) }
+
+// ValidatePrivateWorkerEndpoint accepts only an explicit loopback endpoint in
+// the worker's network namespace. Error strings never include configured values.
+func ValidatePrivateWorkerEndpoint(rawURL, key, coreKey string) error {
+	const invalid = "ORPHEUS_PRIVATE_WORKER_URL must be http://127.0.0.1:<1024..65535>"
+	if rawURL == "" || key == "" {
+		return errors.New("ORPHEUS_PRIVATE_WORKER_URL and ORPHEUS_PRIVATE_WORKER_API_KEY are required for private execution")
+	}
+	if strings.TrimSpace(key) == "" {
+		return errors.New("ORPHEUS_PRIVATE_WORKER_API_KEY must not be empty")
+	}
+	if key == coreKey {
+		return errors.New("ORPHEUS_PRIVATE_WORKER_API_KEY must differ from ORPHEUS_API_KEY")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "http" || u.Opaque != "" || u.User != nil || u.Host == "" ||
+		u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New(invalid)
+	}
+	host, port, err := net.SplitHostPort(u.Host)
+	if err != nil || host != "127.0.0.1" {
+		return errors.New(invalid)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1024 || n > 65535 || rawURL != "http://127.0.0.1:"+strconv.Itoa(n) {
+		return errors.New(invalid)
+	}
+	return nil
+}
+
 func load(browser bool) (Config, error) {
 	c := Config{CoreURL: os.Getenv("ORPHEUS_BASE_URL"), CoreAPIKey: os.Getenv("ORPHEUS_API_KEY"), MigrationsDir: env("ORPHEUS_MIGRATIONS_DIR", "migrations"), DatabaseURL: os.Getenv("DATABASE_URL"), MaxRequestBytes: 1048576}
 	c.Auth = BrowserAuth{Mode: env("ORPHEUS_BROWSER_AUTH", "api_only"), PublicURL: os.Getenv("ORPHEUS_PUBLIC_URL")}
-	if browser || os.Getenv("ORPHEUS_PRIVATE_EXECUTION_VERIFIED") == "true" {
+	privateExecution := os.Getenv("ORPHEUS_PRIVATE_EXECUTION_VERIFIED") == "true"
+	if browser || privateExecution {
 		c.RevisionEpoch = os.Getenv("ORPHEUS_SCHEDULE_REVISION_EPOCH")
 		if c.RevisionEpoch != "" {
 			epoch, err := uuid.Parse(c.RevisionEpoch)
@@ -90,6 +123,13 @@ func load(browser bool) (Config, error) {
 	}
 	if !browser && (c.CoreURL == "" || c.CoreAPIKey == "") {
 		return c, errors.New("ORPHEUS_BASE_URL and ORPHEUS_API_KEY are required for worker")
+	}
+	if !browser && privateExecution {
+		c.PrivateWorkerURL = os.Getenv("ORPHEUS_PRIVATE_WORKER_URL")
+		c.PrivateWorkerAPIKey = os.Getenv("ORPHEUS_PRIVATE_WORKER_API_KEY")
+		if err := ValidatePrivateWorkerEndpoint(c.PrivateWorkerURL, c.PrivateWorkerAPIKey, c.CoreAPIKey); err != nil {
+			return c, err
+		}
 	}
 	if c.DatabaseURL == "" {
 		return c, errors.New("DATABASE_URL is required")
