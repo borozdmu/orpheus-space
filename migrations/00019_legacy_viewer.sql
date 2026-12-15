@@ -82,6 +82,8 @@ ALTER POLICY schedules_access ON schedules
   WITH CHECK (CASE current_user
     WHEN 'space_private_api' THEN private_binding IS NOT NULL
     WHEN 'space_private_worker' THEN true
+    WHEN 'space_private_viewer' THEN false
+    WHEN 'space_private_receipt_reader' THEN false
     WHEN 'space_legacy_cabinet_viewer' THEN false
     WHEN 'space_legacy_cabinet_registrar' THEN false
     ELSE private_binding IS NULL END);
@@ -94,6 +96,8 @@ ALTER POLICY schedules_access ON schedules
   WITH CHECK (CASE current_user
     WHEN 'space_private_api' THEN private_binding IS NOT NULL
     WHEN 'space_private_worker' THEN true
+    WHEN 'space_private_viewer' THEN false
+    WHEN 'space_private_receipt_reader' THEN false
     WHEN 'space_legacy_cabinet_viewer' THEN false
     WHEN 'space_legacy_cabinet_registrar' THEN false
     ELSE private_binding IS NULL END);

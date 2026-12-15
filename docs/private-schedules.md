@@ -1,5 +1,34 @@
 # Private schedules (opt-in, gateway only)
 
+## Отдельный читатель квитанций
+
+Опциональный peer чтения включается только совместным заданием
+`ORPHEUS_PRIVATE_RECEIPT_READER_PINS` (JSON: SPKI → workspace) и
+`ORPHEUS_PRIVATE_RECEIPT_READER_DATABASE_URL`. Его ключ нельзя одновременно
+использовать как gateway key. Разрешены только POST проверки create-receipt,
+GET точной карточки и GET конкретной occurrence по её ID; список и результат
+occurrences недоступны. Workspace, agent и binding проверяются как обычно.
+Capability `space-private-receipt-reader.v2` явно объявляет формат точечной
+occurrence `exact-v1`; она отличается от обычной карточки истории и не должна
+передаваться старому клиенту истории как совместимая структура.
+Существующие gateway peers и их права не меняются.
+
+После миграций 18 и 20 оператор отдельно создаёт непривилегированный login
+`space_private_receipt_reader` с SELECT на `schedules` и `private_schedule_receipts`,
+а в `schedule_occurrences` — только на колонки `id`, `schedule_id`, `scheduled_at`,
+`state`, `session_id`, `run_id`, `private_revision`, `request_key`, `fingerprint`.
+`request_body` и остальные колонки недоступны; остальные права и доступ к sequences
+не выдаются. `private_revision` позволяет потребителю сверить ревизию, при которой
+подготовлен запуск, с текущей карточкой, но не делает эту проверку атомарной. Роль
+может SQL-чтением видеть private строки всех команд; доступ к SQL-учётной записи
+должен быть только у сервера, а ограничение области выполняется HTTP-обработчиком.
+Приложение отказывает при лишних правах в текущей схеме, standby или
+несовпадении identity БД; каждый reader acquire повторно сверяет физическую
+identity. Эти проверки не заменяют аудит прав в остальных схемах, функций,
+а также внешний fence и ротацию эпохи при restore. Работа через pooler или
+failover без проверки этих условий к выпуску не готова. Получение
+`pg_control_system()` проверено на PostgreSQL 16, другие версии не подтверждены.
+
 Private schedules have an immutable `(workspace, agent generation, binding UUID, owner, profile, template, services, session mode)` and start paused. They are never public Space schedules. Public API keys, SAML users and SAML admins cannot enumerate, read, edit or delete one, or read its history or results. The legacy portal and existing schedule semantics are unchanged. This API is not the admin cabinet or a browser interface.
 
 ## Transport and authorization
@@ -15,8 +44,11 @@ Private schedules have an immutable `(workspace, agent generation, binding UUID,
 | `GET /{id}` | `200` native Schedule, `Schedule-Revision`; wrong binding, legacy ID or absent record: `404`. |
 | `PATCH /{id}` | `200` native Schedule, `Schedule-Revision`. Only `name`, `prompt`, `cron`, `timezone`, `status`, `model`; requires the opaque token in `If-Schedule-Revision`. Mismatch: `412`. `status:active` is an explicit gateway-authorized activation. |
 | `GET /create-receipt` | `200` with receipt for the exact create key and scope. |
+| `POST /create-receipt` | Read-only comparison of the submitted create body with the stored normalized input for the exact key and scope. Returns the same receipt format; mismatch and missing receipt both return `unknown`. |
 | `GET /{id}/edit-receipt` | `200` with receipt for the exact edit key, schedule and scope. |
 | `GET /{id}/occurrences[/{occurrence_id}[/result]]` | `200` scoped private history/status/result after a current authorization at the trusted gateway. |
+
+Receipt verification confirms the normalized input, not byte-for-byte JSON equality. The normalization is the same as creation, including default profile and template. An operator changing these defaults between creation and verification may cause a safe mismatch. The input is validated again using the current time; a request no longer valid then fails validation instead of confirming the receipt. The comparison never creates a schedule. As with the existing lookup, `unknown` is not proof of failure or permission to repeat a write. Older servers return `405` for this new method; clients must fail closed.
 
 The model override has the same semantics as ordinary Space: a nonempty string chooses that model in the existing execution profile, omission uses that profile default on create and preserves the current override on edit, and explicit `null` clears the override. The trusted gateway must authorize the selected model for the operator-owned agent profile; the string is not authority to change the profile, sandbox, data scope, or delivery. Space does not claim that its old Core catalog supplies an independent per-agent model entitlement.
 

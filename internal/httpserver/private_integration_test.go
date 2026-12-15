@@ -108,12 +108,125 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	}
 	admin := s.Store.Pool
 	apiDB := privateRole(t, admin, "space_private_api", map[string]string{"schedules": "SELECT, INSERT, UPDATE", "schedule_occurrences": "SELECT, UPDATE", "private_schedule_receipts": "SELECT, INSERT"})
+	readerDB := privateRole(t, admin, store.PrivateReceiptReaderRole, map[string]string{"schedules": "SELECT", "private_schedule_receipts": "SELECT", "schedule_occurrences": "SELECT (id,schedule_id,scheduled_at,state,session_id,run_id,private_revision,request_key,fingerprint)"})
+	var readerSchema string
+	if err := admin.QueryRow(t.Context(), "SELECT current_schema()").Scan(&readerSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(t.Context(), "REVOKE ALL ON ALL SEQUENCES IN SCHEMA "+pgx.Identifier{readerSchema}.Sanitize()+" FROM space_private_receipt_reader"); err != nil {
+		t.Fatal(err)
+	}
 	legacyDB := privateRole(t, admin, "space_test_legacy_"+strings.ReplaceAll(uuid.NewString(), "-", ""), map[string]string{"schedules": "SELECT, INSERT, UPDATE, DELETE", "schedule_occurrences": "SELECT, INSERT, UPDATE, DELETE"})
 	workerDB := privateRole(t, admin, "space_private_worker", map[string]string{"schedules": "SELECT, UPDATE", "schedule_occurrences": "SELECT, INSERT, UPDATE"})
 	now := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
 	var clock atomic.Pointer[time.Time]
 	clock.Store(&now)
 	storage := &store.Store{Pool: apiDB, Catalog: s.Store.Catalog, DefaultProfile: "default", DefaultTemplate: "sandbox", Now: func() time.Time { return *clock.Load() }, PrivateExecution: true}
+	readerStore := &store.Store{Pool: readerDB, Catalog: s.Store.Catalog, DefaultProfile: "default", DefaultTemplate: "sandbox", Now: storage.Now}
+	if err := store.SameReceiptDatabase(t.Context(), storage, readerStore); err != nil {
+		t.Fatal("same database rejected", err)
+	}
+	identity, err := store.ReceiptIdentity(t.Context(), storage.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkedConfig := readerDB.Config()
+	var acquisitions atomic.Int64
+	guard := store.ReceiptReaderAcquireGuard(identity)
+	checkedConfig.BeforeAcquire = func(ctx context.Context, conn *pgx.Conn) bool {
+		acquisitions.Add(1)
+		return guard(ctx, conn)
+	}
+	checkedPool, err := pgxpool.NewWithConfig(t.Context(), checkedConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(checkedPool.Close)
+	for range 2 {
+		var value int
+		if err := checkedPool.QueryRow(t.Context(), "SELECT 1").Scan(&value); err != nil || value != 1 {
+			t.Fatal("valid reader acquire rejected", err)
+		}
+	}
+	if acquisitions.Load() < 2 {
+		t.Fatal("reader connection was not rechecked on every acquire")
+	}
+	wrongConfig := readerDB.Config()
+	wrongConfig.ConnConfig.RuntimeParams["search_path"] = "pg_catalog"
+	wrongConfig.BeforeAcquire = guard
+	wrongPool, err := pgxpool.NewWithConfig(t.Context(), wrongConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(wrongPool.Close)
+	deadline, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	var wrong int
+	if err := wrongPool.QueryRow(deadline, "SELECT 1").Scan(&wrong); err == nil {
+		t.Fatal("pool acquired a connection to a different schema")
+	}
+	otherDBConfig := admin.Config()
+	otherDBConfig.ConnConfig.Database = "postgres"
+	if admin.Config().ConnConfig.Database == "postgres" {
+		otherDBConfig.ConnConfig.Database = "template1"
+	}
+	otherDB, err := pgxpool.NewWithConfig(t.Context(), otherDBConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(otherDB.Close)
+	if err := store.SameReceiptDatabase(t.Context(), storage, &store.Store{Pool: otherDB}); err == nil {
+		t.Fatal("different database accepted")
+	}
+	otherSchemaConfig := admin.Config()
+	otherSchemaConfig.ConnConfig.RuntimeParams["search_path"] = "pg_catalog"
+	otherSchemaDB, err := pgxpool.NewWithConfig(t.Context(), otherSchemaConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(otherSchemaDB.Close)
+	if err := store.SameReceiptDatabase(t.Context(), storage, &store.Store{Pool: otherSchemaDB}); err == nil {
+		t.Fatal("different schema accepted")
+	}
+	if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readerDB.Exec(t.Context(), "UPDATE schedules SET name=name"); err == nil {
+		t.Fatal("receipt reader database role can update schedules")
+	}
+	if _, err := readerDB.Exec(t.Context(), "SELECT nextval('private_schedule_sequence')"); err == nil {
+		t.Fatal("receipt reader database role can advance sequences")
+	}
+	if _, err := readerDB.Exec(t.Context(), "SELECT request_body FROM schedule_occurrences"); err == nil {
+		t.Fatal("receipt reader database role can read request bodies")
+	}
+	if _, err := admin.Exec(t.Context(), "GRANT SELECT (request_body) ON schedule_occurrences TO space_private_receipt_reader"); err != nil {
+		t.Fatal(err)
+	}
+	if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err == nil {
+		t.Fatal("reader role accepted request body access")
+	}
+	if _, err := admin.Exec(t.Context(), "REVOKE SELECT (request_body) ON schedule_occurrences FROM space_private_receipt_reader"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(t.Context(), "GRANT USAGE ON SEQUENCE private_schedule_sequence TO space_private_receipt_reader"); err != nil {
+		t.Fatal(err)
+	}
+	if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err == nil {
+		t.Fatal("reader role accepted sequence usage")
+	}
+	if _, err := admin.Exec(t.Context(), "REVOKE ALL ON SEQUENCE private_schedule_sequence FROM space_private_receipt_reader"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(t.Context(), "GRANT UPDATE ON schedule_occurrences TO space_private_receipt_reader"); err != nil {
+		t.Fatal(err)
+	}
+	if err := readerStore.CheckPrivateReceiptReaderRole(t.Context()); err == nil {
+		t.Fatal("reader role accepted occurrence mutation")
+	}
+	if _, err := admin.Exec(t.Context(), "REVOKE UPDATE ON schedule_occurrences FROM space_private_receipt_reader"); err != nil {
+		t.Fatal(err)
+	}
 	if err := storage.CheckRole(t.Context(), "space_private_api"); err != nil {
 		t.Fatal(err)
 	}
@@ -132,13 +245,15 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	gatewayKey, gatewayCert := privateCert(t, x509.ExtKeyUsageClientAuth, 2)
 	foreignKey, _ := privateCert(t, x509.ExtKeyUsageClientAuth, 3)
 	otherKey, otherCert := privateCert(t, x509.ExtKeyUsageClientAuth, 4)
+	readerKey, readerCert := privateCert(t, x509.ExtKeyUsageClientAuth, 5)
+	readerPin := sha256.Sum256(readerCert.RawSubjectPublicKeyInfo)
 	otherPin := sha256.Sum256(otherCert.RawSubjectPublicKeyInfo)
 	pin := sha256.Sum256(gatewayCert.RawSubjectPublicKeyInfo)
-	tlsServer, err := PrivateTLS(serverKey, `{"`+hex.EncodeToString(pin[:])+`":"workspace:a","`+hex.EncodeToString(otherPin[:])+`":"workspace:b"}`)
+	tlsServer, err := PrivateTLSWithReaders(serverKey, `{"`+hex.EncodeToString(pin[:])+`":"workspace:a","`+hex.EncodeToString(otherPin[:])+`":"workspace:b"}`, `{"`+hex.EncodeToString(readerPin[:])+`":"workspace:a"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	private := PrivateHandler(storage, epoch, tlsServer, privateFixtureReader{})
+	private := PrivateHandlerWithReader(storage, readerStore, epoch, tlsServer, privateFixtureReader{})
 	server := httptest.NewUnstartedServer(private)
 	server.TLS = tlsServer.TLS
 	server.StartTLS()
@@ -151,6 +266,7 @@ func TestPrivateGatewayRollout(t *testing.T) {
 		return &http.Client{Transport: tr, Timeout: 5 * time.Second}
 	}
 	gateway := client(gatewayKey, tls.VersionTLS13)
+	reader := client(readerKey, tls.VersionTLS13)
 	otherGateway := client(otherKey, tls.VersionTLS13)
 	for _, refused := range []*http.Client{client(foreignKey, tls.VersionTLS13), client(gatewayKey, tls.VersionTLS12)} {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+privatePath, bytes.NewBufferString("must not be handled"))
@@ -230,6 +346,30 @@ func TestPrivateGatewayRollout(t *testing.T) {
 		t.Fatal("invalid private create", row.ID, initial)
 	}
 	path := "/" + row.ID.String()
+	for _, check := range []struct {
+		method, suffix, ws, ak, bind, body, key string
+		want                                    int
+	}{
+		{"GET", "/receipt-reader-capabilities", workspace, agent, binding, "", "", 200},
+		{"POST", "/create-receipt", workspace, agent, binding, primary, createKey, 200},
+		{"GET", path, workspace, agent, binding, "", "", 200},
+		{"POST", "", workspace, agent, binding, primary, createKey, 403},
+		{"PATCH", path, workspace, agent, binding, `{"name":"changed"}`, createKey, 403},
+		{"DELETE", path, workspace, agent, binding, "", "", 403},
+		{"GET", "", workspace, agent, binding, "", "", 403},
+		{"GET", path + "/occurrences", workspace, agent, binding, "", "", 403},
+		{"GET", path, "workspace:b", agent, binding, "", "", 403},
+		{"GET", path, workspace, "other-agent", binding, "", "", 404},
+		{"GET", path, workspace, agent, uuid.NewString(), "", "", 404},
+	} {
+		code, _, _, err := callWith(reader, check.method, check.suffix, check.body, check.key, initial, check.ws, check.ak, check.bind)
+		if err != nil || code != check.want {
+			t.Fatalf("receipt reader %s %s got %d (%v); want %d", check.method, check.suffix, code, err, check.want)
+		}
+	}
+	if code, _, _, err := call("GET", "/receipt-reader-capabilities", "", "", "", workspace, agent, binding); err != nil || code != 404 {
+		t.Fatal("writer certificate falsely advertised the read-only reader role", code, err)
+	}
 	body, replay := assert("POST", "", primary, createKey, "", workspace, agent, binding, 201)
 	if readTask(t, body).ID != row.ID || replay != initial {
 		t.Fatal("incorrect create replay")
@@ -237,6 +377,48 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	body, _ = assert("GET", "/create-receipt", "", createKey, "", workspace, agent, binding, 200)
 	if !bytes.Contains(body, []byte(initial)) || !bytes.Contains(body, []byte(row.ID.String())) || bytes.Contains(body, []byte("prompt")) {
 		t.Fatal(string(body))
+	}
+	verified, _ := assert("POST", "/create-receipt", primary, createKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(verified, []byte(`"status":"applied"`)) || !bytes.Contains(verified, []byte(row.ID.String())) || bytes.Contains(verified, []byte("prompt")) {
+		t.Fatal("same input was not confirmed", string(verified))
+	}
+	equivalent := strings.Replace(primary, "Private cron", "  Private cron  ", 1)
+	equivalent = strings.Replace(equivalent, "Owner@example.com", "owner@example.com", 1)
+	verified, _ = assert("POST", "/create-receipt", equivalent, createKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(verified, []byte(`"status":"applied"`)) {
+		t.Fatal("equivalent normalized input was not confirmed", string(verified))
+	}
+	inputDefaults := schedule.Defaults()
+	inputDefaults.Status = "paused"
+	verifiedInput, err := schedule.Patch(inputDefaults, []byte(primary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}
+	verificationStore := *storage
+	verificationStore.Now = func() time.Time { return now.Add(24 * time.Hour) }
+	if receipt, err := verificationStore.VerifyPrivateCreateReceipt(t.Context(), scope, uuid.MustParse(createKey), epoch, verifiedInput); err != nil || receipt == nil {
+		t.Fatal("time alone changed normalized input", receipt, err)
+	}
+	verificationStore.DefaultProfile = "changed-profile"
+	if receipt, err := verificationStore.VerifyPrivateCreateReceipt(t.Context(), scope, uuid.MustParse(createKey), epoch, verifiedInput); err != nil || receipt != nil {
+		t.Fatal("changed default profile must not confirm the prior input", receipt, err)
+	}
+	different := strings.Replace(primary, "Private cron", "Different cron", 1)
+	unknown, _ := assert("POST", "/create-receipt", different, createKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(unknown, []byte(`"status":"unknown"`)) || bytes.Contains(unknown, []byte(row.ID.String())) {
+		t.Fatal("different input must not match", string(unknown))
+	}
+	missingKey := uuid.NewString()
+	unknown, _ = assert("POST", "/create-receipt", primary, missingKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(unknown, []byte(`"status":"unknown"`)) {
+		t.Fatal("missing receipt must stay unknown", string(unknown))
+	}
+	assert("POST", "/create-receipt", primary, createKey, "", "workspace:b", agent, binding, 403)
+	// This endpoint must not create even when the key is unknown.
+	body, _ = assert("GET", "/create-receipt", "", missingKey, "", workspace, agent, binding, 200)
+	if !bytes.Contains(body, []byte(`"status":"unknown"`)) {
+		t.Fatal("verification created a receipt", string(body))
 	}
 	assert("GET", path, "", "", "", "workspace:b", agent, binding, 403)
 	assert("PATCH", path, `{"model":"forged-model"}`, uuid.NewString(), initial, "workspace:b", agent, binding, 403)
@@ -290,6 +472,12 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	if receiver, err := storage.LookupPrivateReceipt(t.Context(), store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}, uuid.Nil, uuid.MustParse(createKey), uuid.NewString()); receiver != nil || err != nil {
 		t.Fatal("epoch rotation did not hide old receipt", receiver, err)
 	}
+	if receiver, err := storage.VerifyPrivateCreateReceipt(t.Context(), scope, uuid.MustParse(createKey), uuid.NewString(), verifiedInput); receiver != nil || err != nil {
+		t.Fatal("epoch rotation did not hide verified receipt", receiver, err)
+	}
+	if receiver, err := storage.VerifyPrivateCreateReceipt(t.Context(), scope, uuid.MustParse(createKey), "", verifiedInput); receiver != nil || err != nil {
+		t.Fatal("missing epoch did not hide verified receipt", receiver, err)
+	}
 	admissionClosed := *storage
 	admissionClosed.PrivateExecution = false
 	if _, _, err := admissionClosed.UpdatePrivate(t.Context(), store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}, row.ID, []byte(`{"status":"active"}`), epoch, editRev, uuid.New()); err == nil {
@@ -333,6 +521,25 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if err := workerDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE schedule_id=$1", row.ID).Scan(&occurrenceID); err != nil {
 		t.Fatal(err)
 	}
+	readerOccPath := path + "/occurrences/" + occurrenceID.String()
+	for _, check := range []struct {
+		method, suffix, ws, ak, bind string
+		want                         int
+	}{
+		{"GET", readerOccPath, workspace, agent, binding, 200},
+		{"GET", path + "/occurrences", workspace, agent, binding, 403},
+		{"GET", readerOccPath + "/result", workspace, agent, binding, 403},
+		{"PATCH", readerOccPath, workspace, agent, binding, 403},
+		{"GET", readerOccPath, "workspace:b", agent, binding, 403},
+		{"GET", readerOccPath, workspace, "other-agent", binding, 404},
+		{"GET", readerOccPath, workspace, agent, uuid.NewString(), 404},
+		{"GET", path + "/occurrences/" + uuid.NewString(), workspace, agent, binding, 404},
+	} {
+		code, _, _, err := callWith(reader, check.method, check.suffix, "", "", "", check.ws, check.ak, check.bind)
+		if err != nil || code != check.want {
+			t.Fatalf("receipt reader exact occurrence %s %s got %d (%v); want %d", check.method, check.suffix, code, err, check.want)
+		}
+	}
 	if err := legacyDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE id=$1", occurrenceID).Scan(new(uuid.UUID)); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("rollback reader reached private occurrence", err)
 	}
@@ -361,6 +568,21 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 		t.Fatal("private row affected public page", after, err)
 	}
 	testPrivateDispatch(t, wrk, row.ID, occurrenceID, binding, activeRev, epoch, at, prompt, editedModel)
+	readerCode, occurrenceBody, _, err := callWith(reader, "GET", readerOccPath, "", "", "", workspace, agent, binding)
+	var readerOccurrence store.PrivateReceiptReaderOccurrence
+	if err != nil || readerCode != 200 || json.Unmarshal(occurrenceBody, &readerOccurrence) != nil ||
+		readerOccurrence.PrivateRevision == nil || *readerOccurrence.PrivateRevision != activeRev ||
+		readerOccurrence.RequestKey == uuid.Nil || bytes.Contains(occurrenceBody, []byte("request_body")) {
+		t.Fatal("reader did not receive the exact prepared occurrence revision", readerCode, err)
+	}
+	_, editedAfterDispatch := assert("PATCH", path, `{"name":"changed after dispatch"}`, uuid.NewString(), activeRev, workspace, agent, binding, 200)
+	codeAfterEdit, afterEditOccurrence, _, err := callWith(reader, "GET", readerOccPath, "", "", "", workspace, agent, binding)
+	var afterEdit store.PrivateReceiptReaderOccurrence
+	if err != nil || codeAfterEdit != 200 || json.Unmarshal(afterEditOccurrence, &afterEdit) != nil || afterEdit.PrivateRevision == nil ||
+		*afterEdit.PrivateRevision != activeRev || *afterEdit.PrivateRevision == editedAfterDispatch {
+		t.Fatal("re-read lost the prepared revision after editing", codeAfterEdit, err)
+	}
+	activeRev = editedAfterDispatch
 
 	otherBinding := uuid.NewString()
 	otherCreateKey := uuid.NewString()

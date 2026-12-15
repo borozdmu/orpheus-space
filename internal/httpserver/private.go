@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,20 +26,44 @@ import (
 type PrivatePeers struct {
 	TLS            *tls.Config
 	workspaceByPin map[[sha256.Size]byte]string
+	readerByPin    map[[sha256.Size]byte]string
 }
 
 func PrivateTLS(cert tls.Certificate, rawPins string) (*PrivatePeers, error) {
+	return PrivateTLSWithReaders(cert, rawPins, "")
+}
+
+// PrivateTLSWithReaders leaves existing gateway pins unchanged and gives the
+// separate receipt-reader pins a strictly read-only server-side role.
+func PrivateTLSWithReaders(cert tls.Certificate, rawPins, rawReaderPins string) (*PrivatePeers, error) {
 	var input map[string]string
 	if !jsontext.Value(rawPins).IsValid() || json.Unmarshal([]byte(rawPins), &input) != nil || len(input) == 0 {
 		return nil, errors.New("invalid private gateway key map")
 	}
-	p := &PrivatePeers{workspaceByPin: make(map[[sha256.Size]byte]string, len(input))}
+	p := &PrivatePeers{workspaceByPin: make(map[[sha256.Size]byte]string, len(input)), readerByPin: make(map[[sha256.Size]byte]string)}
 	for key, workspace := range input {
 		pin, err := hex.DecodeString(key)
 		if err != nil || len(pin) != sha256.Size || key != hex.EncodeToString(pin) || !store.ValidPrivateComponent(workspace) {
 			return nil, errors.New("invalid key or workspace in private gateway key map")
 		}
 		p.workspaceByPin[[sha256.Size]byte(pin)] = workspace
+	}
+	if rawReaderPins != "" {
+		var readers map[string]string
+		if !jsontext.Value(rawReaderPins).IsValid() || json.Unmarshal([]byte(rawReaderPins), &readers) != nil || len(readers) == 0 {
+			return nil, errors.New("invalid private receipt reader key map")
+		}
+		for key, workspace := range readers {
+			pin, err := hex.DecodeString(key)
+			if err != nil || len(pin) != sha256.Size || key != hex.EncodeToString(pin) || !store.ValidPrivateComponent(workspace) {
+				return nil, errors.New("invalid private receipt reader key or workspace")
+			}
+			id := [sha256.Size]byte(pin)
+			if _, exists := p.workspaceByPin[id]; exists {
+				return nil, errors.New("private receipt reader key overlaps gateway key")
+			}
+			p.readerByPin[id] = workspace
+		}
 	}
 	p.TLS = &tls.Config{
 		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert},
@@ -62,7 +87,15 @@ func (p *PrivatePeers) workspace(state tls.ConnectionState) string {
 	if now.Before(peer.NotBefore) || now.After(peer.NotAfter) || !slices.Contains(peer.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
 		return ""
 	}
-	return p.workspaceByPin[sha256.Sum256(peer.RawSubjectPublicKeyInfo)]
+	key := sha256.Sum256(peer.RawSubjectPublicKeyInfo)
+	if workspace := p.workspaceByPin[key]; workspace != "" {
+		return workspace
+	}
+	return p.readerByPin[key]
+}
+
+func (p *PrivatePeers) reader(state tls.ConnectionState) bool {
+	return len(state.PeerCertificates) != 0 && p.readerByPin[sha256.Sum256(state.PeerCertificates[0].RawSubjectPublicKeyInfo)] != ""
 }
 
 const privatePath = "/internal/v1/private-schedules"
@@ -98,11 +131,19 @@ func canonicalUUID(raw string) uuid.UUID {
 // PrivateHandler must only be served on the dedicated encrypted listener. It
 // rechecks the TLS peer even if accidentally mounted by an HTTP caller.
 func PrivateHandler(storage *store.Store, epoch string, peers *PrivatePeers, core CoreReader) http.Handler {
+	return PrivateHandlerWithReader(storage, nil, epoch, peers, core)
+}
+
+// PrivateHandlerWithReader never routes a receipt-reader request to the
+// write-capable pool. Both the HTTP role and DB role must be configured.
+func PrivateHandlerWithReader(storage, reader *store.Store, epoch string, peers *PrivatePeers, core CoreReader) http.Handler {
 	p := privateHTTP{store: storage, epoch: epoch, core: core}
+	ro := privateHTTP{store: reader, epoch: epoch}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+privatePath, p.list)
 	mux.HandleFunc("POST "+privatePath, p.route(p.create, true))
 	mux.HandleFunc("GET "+privatePath+"/create-receipt", p.route(p.receipt, true))
+	mux.HandleFunc("POST "+privatePath+"/create-receipt", p.route(p.verifyCreateReceipt, true))
 	mux.HandleFunc("GET "+privatePath+"/{id}", p.route(p.read, false))
 	mux.HandleFunc("GET "+privatePath+"/{id}/metadata", p.route(p.metadata, false))
 	mux.HandleFunc("PATCH "+privatePath+"/{id}", p.route(p.edit, true))
@@ -127,6 +168,47 @@ func PrivateHandler(storage *store.Store, epoch string, peers *PrivatePeers, cor
 		}
 		if canonicalUUID(epoch) == uuid.Nil {
 			privateError(w, schedule.Fail(503, "schedule_revision_unavailable", "Private schedules are unavailable."))
+			return
+		}
+		if peers.reader(*r.TLS) {
+			if reader == nil || r.URL.RawQuery != "" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			err := store.SameReceiptDatabase(ctx, storage, reader)
+			if err == nil {
+				err = reader.CheckPrivateReceiptReaderRole(ctx)
+			}
+			cancel()
+			if err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if r.Method == http.MethodGet && r.URL.Path == privatePath+"/receipt-reader-capabilities" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"schema":"space-private-receipt-reader.v2","writable":false,"occurrence":"exact-v1"}`)
+				return
+			}
+			if r.Method == http.MethodPost && r.URL.Path == privatePath+"/create-receipt" {
+				ro.route(ro.verifyCreateReceipt, true)(w, r)
+				return
+			}
+			id := strings.TrimPrefix(r.URL.Path, privatePath+"/")
+			parts := strings.Split(id, "/")
+			if r.Method == http.MethodGet && len(parts) == 3 && parts[1] == "occurrences" &&
+				canonicalUUID(parts[0]) != uuid.Nil && canonicalUUID(parts[2]) != uuid.Nil {
+				r.SetPathValue("id", parts[0])
+				r.SetPathValue("occurrence", parts[2])
+				ro.route(ro.receiptReaderOccurrence, false)(w, r)
+				return
+			}
+			if r.Method == http.MethodGet && r.URL.Path == privatePath+"/"+id && canonicalUUID(id) != uuid.Nil {
+				r.SetPathValue("id", id)
+				ro.route(ro.readReceiptCard, false)(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -217,6 +299,11 @@ func (p privateHTTP) read(w http.ResponseWriter, r *http.Request, a privateReque
 	return replyPrivateCard(w, http.StatusOK, out, revision, err)
 }
 
+func (p privateHTTP) readReceiptCard(w http.ResponseWriter, r *http.Request, a privateRequest) error {
+	out, revision, err := p.store.GetPrivateReceiptReaderCard(r.Context(), a.scope, a.id, p.epoch)
+	return replyPrivateCard(w, http.StatusOK, out, revision, err)
+}
+
 func (p privateHTTP) edit(w http.ResponseWriter, r *http.Request, a privateRequest) error {
 	revision := singleHeader(r, "If-Schedule-Revision")
 	if len(revision) != 43 {
@@ -246,6 +333,30 @@ func (p privateHTTP) receipt(w http.ResponseWriter, r *http.Request, a privateRe
 	if err != nil {
 		return err
 	}
+	return replyReceipt(w, out)
+}
+
+func (p privateHTTP) verifyCreateReceipt(w http.ResponseWriter, r *http.Request, a privateRequest) error {
+	body, err := privateBody(w, r)
+	if err != nil {
+		return err
+	}
+	defaults := schedule.Defaults()
+	defaults.Status = "paused"
+	in, err := schedule.Patch(defaults, body)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	out, err := p.store.VerifyPrivateCreateReceipt(ctx, a.scope, a.key, p.epoch, in)
+	if err != nil {
+		return err
+	}
+	return replyReceipt(w, out)
+}
+
+func replyReceipt(w http.ResponseWriter, out *store.PrivateReceipt) error {
 	result := struct {
 		Status          string     `json:"status"`
 		ScheduleID      *uuid.UUID `json:"schedule_id"`
@@ -321,6 +432,14 @@ func (p privateHTTP) history(w http.ResponseWriter, r *http.Request, a privateRe
 
 func (p privateHTTP) occurrence(w http.ResponseWriter, r *http.Request, a privateRequest) error {
 	out, err := p.store.PrivateOccurrence(r.Context(), a.scope, a.id, canonicalUUID(r.PathValue("occurrence")))
+	if err == nil {
+		privateJSON(w, http.StatusOK, out)
+	}
+	return err
+}
+
+func (p privateHTTP) receiptReaderOccurrence(w http.ResponseWriter, r *http.Request, a privateRequest) error {
+	out, err := p.store.GetPrivateReceiptReaderOccurrence(r.Context(), a.scope, a.id, canonicalUUID(r.PathValue("occurrence")))
 	if err == nil {
 		privateJSON(w, http.StatusOK, out)
 	}

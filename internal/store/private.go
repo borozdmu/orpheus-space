@@ -92,6 +92,26 @@ func (s *Store) LookupPrivateReceipt(ctx context.Context, scope PrivateScope, id
 	return &PrivateReceipt{ScheduleID: r.ScheduleID, AppliedRevision: Revision(epoch, r.ScheduleID, r.AppliedRevision)}, nil
 }
 
+// VerifyPrivateCreateReceipt compares the submitted normalized input with the
+// immutable create receipt. Unknown and mismatch never authorize a retry.
+func (s *Store) VerifyPrivateCreateReceipt(ctx context.Context, scope PrivateScope, key uuid.UUID, epoch string, in schedule.Input) (*PrivateReceipt, error) {
+	_, fingerprint, err := s.privateCreateInput(in, s.now())
+	if err != nil {
+		return nil, err
+	}
+	r, err := lookupPrivate(ctx, db.New(s.Pool), scope, key, privateCreate)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.EpochBinding != receiptEpochBinding(epoch) || r.Fingerprint != fingerprint {
+		return nil, nil
+	}
+	return &PrivateReceipt{ScheduleID: r.ScheduleID, AppliedRevision: Revision(epoch, r.ScheduleID, r.AppliedRevision)}, nil
+}
+
 func (s *Store) GetPrivate(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch string) (schedule.Schedule, string, error) {
 	q := db.New(s.Pool)
 	r, err := q.GetPrivateSchedule(ctx, db.GetPrivateScheduleParams{ID: id, Binding: &scope.Binding, Workspace: &scope.Workspace, Agent: &scope.Agent})
@@ -99,6 +119,16 @@ func (s *Store) GetPrivate(ctx context.Context, scope PrivateScope, id uuid.UUID
 		return schedule.Schedule{}, "", missing(err)
 	}
 	return privateCard(ctx, q, r, epoch)
+}
+
+// GetPrivateReceiptReaderCard does not read occurrence history. The caller must
+// separately check the immutable create receipt and the current revision.
+func (s *Store) GetPrivateReceiptReaderCard(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch string) (schedule.Schedule, string, error) {
+	r, err := db.New(s.Pool).GetPrivateSchedule(ctx, db.GetPrivateScheduleParams{ID: id, Binding: &scope.Binding, Workspace: &scope.Workspace, Agent: &scope.Agent})
+	if err != nil {
+		return schedule.Schedule{}, "", missing(err)
+	}
+	return record(r), Revision(epoch, r.ID, r.EditRevision), nil
 }
 
 func privateCard(ctx context.Context, q *db.Queries, r db.Schedule, epoch string) (schedule.Schedule, string, error) {
@@ -109,18 +139,16 @@ func privateCard(ctx context.Context, q *db.Queries, r db.Schedule, epoch string
 	return card, Revision(epoch, r.ID, r.EditRevision), nil
 }
 
-func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedule.Input, key uuid.UUID, epoch string) (schedule.Schedule, string, error) {
-	var empty schedule.Schedule
+func (s *Store) privateCreateInput(in schedule.Input, now time.Time) (schedule.Input, string, error) {
 	if !privateInputOK(in) {
-		return empty, "", schedule.Invalid("body")
+		return in, "", schedule.Invalid("body")
 	}
-	now := s.now()
 	in, err := schedule.Normalize(in, now)
 	if err != nil {
-		return empty, "", err
+		return in, "", err
 	}
 	if !validPrivateModel(in.Model) {
-		return empty, "", schedule.Invalid("model")
+		return in, "", schedule.Invalid("model")
 	}
 	if in.Profile == "" {
 		in.Profile = s.DefaultProfile
@@ -130,10 +158,19 @@ func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedu
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
-		return empty, "", err
+		return in, "", err
 	}
 	sum := sha256.Sum256(raw)
-	fingerprint := hex.EncodeToString(sum[:])
+	return in, hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedule.Input, key uuid.UUID, epoch string) (schedule.Schedule, string, error) {
+	var empty schedule.Schedule
+	now := s.now()
+	in, fingerprint, err := s.privateCreateInput(in, now)
+	if err != nil {
+		return empty, "", err
+	}
 	// Verify the immutable execution selection only on new creation. Never
 	// validate a replay against a changing catalog or return a historical card.
 	if r, e := lookupPrivate(ctx, db.New(s.Pool), scope, key, privateCreate); e == nil {
@@ -321,8 +358,133 @@ func (s *Store) CheckRole(ctx context.Context, expected string) error {
 	if err := s.Pool.QueryRow(ctx, check).Scan(&actual, &safe); err != nil {
 		return err
 	}
-	if !safe || (expected != "" && expected != actual) || (expected == "" && (actual == "space_private_worker" || actual == "space_private_api" || actual == PrivateViewerRole || actual == LegacyViewerRole || actual == LegacyRegistrarRole)) {
+	if !safe || (expected != "" && expected != actual) || (expected == "" && (actual == "space_private_worker" || actual == "space_private_api" || actual == PrivateViewerRole || actual == PrivateReceiptReaderRole || actual == LegacyViewerRole || actual == LegacyRegistrarRole)) {
 		return fmt.Errorf("database role does not meet the private schedule fence")
+	}
+	return nil
+}
+
+const PrivateReceiptReaderRole = "space_private_receipt_reader"
+
+// CheckPrivateReceiptReaderRole fails closed unless all protected tables are
+// non-mutating and this identity cannot read occurrence history.
+func (s *Store) CheckPrivateReceiptReaderRole(ctx context.Context) error {
+	if err := s.CheckRole(ctx, PrivateReceiptReaderRole); err != nil {
+		return err
+	}
+	const check = `SELECT
+	  has_table_privilege(current_user, 'schedules', 'SELECT')
+	  AND has_table_privilege(current_user, 'private_schedule_receipts', 'SELECT')
+	  AND NOT has_any_column_privilege(current_user, 'schedules', 'INSERT,UPDATE')
+	  AND NOT has_table_privilege(current_user, 'schedules', 'DELETE')
+	  AND NOT has_any_column_privilege(current_user, 'private_schedule_receipts', 'INSERT,UPDATE')
+	  AND NOT has_table_privilege(current_user, 'private_schedule_receipts', 'DELETE')
+	  AND (SELECT count(*) FROM pg_attribute WHERE attrelid='schedule_occurrences'::regclass AND attnum > 0 AND NOT attisdropped
+	       AND attname IN ('id','schedule_id','scheduled_at','state','session_id','run_id','private_revision','request_key','fingerprint')
+	       AND has_column_privilege(current_user,'schedule_occurrences',attname,'SELECT')) = 9
+	  AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='schedule_occurrences'::regclass AND attnum > 0 AND NOT attisdropped
+	       AND attname NOT IN ('id','schedule_id','scheduled_at','state','session_id','run_id','private_revision','request_key','fingerprint')
+	       AND has_column_privilege(current_user,'schedule_occurrences',attname,'SELECT'))
+	  AND NOT has_any_column_privilege(current_user, 'schedule_occurrences', 'INSERT,UPDATE')
+	  AND NOT has_table_privilege(current_user, 'schedule_occurrences', 'DELETE')
+	  AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+	    WHERE n.nspname=current_schema() AND c.relkind='S'
+	      AND has_sequence_privilege(current_user, c.oid, 'USAGE,UPDATE,SELECT'))
+	  AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+	    WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','f')
+	      AND (has_table_privilege(current_user, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+	        OR has_any_column_privilege(current_user, c.oid, 'INSERT,UPDATE,REFERENCES')
+	        OR (c.relname NOT IN ('schedules','private_schedule_receipts','schedule_occurrences') AND
+	           (has_table_privilege(current_user, c.oid, 'SELECT') OR has_any_column_privilege(current_user, c.oid, 'SELECT')))))`
+	var safe bool
+	if err := s.Pool.QueryRow(ctx, check).Scan(&safe); err != nil {
+		return err
+	}
+	if !safe {
+		return errors.New("private receipt reader role is not read-only")
+	}
+	return nil
+}
+
+type PrivateReceiptReaderOccurrence struct {
+	ID              uuid.UUID  `json:"id"`
+	ScheduleID      uuid.UUID  `json:"schedule_id"`
+	ScheduledAt     time.Time  `json:"scheduled_at"`
+	State           string     `json:"state"`
+	SessionID       *uuid.UUID `json:"session_id"`
+	RunID           *uuid.UUID `json:"run_id"`
+	PrivateRevision *string    `json:"private_revision"`
+	RequestKey      uuid.UUID  `json:"request_key"`
+	Fingerprint     *string    `json:"fingerprint"`
+}
+
+// GetPrivateReceiptReaderOccurrence deliberately never selects request_body.
+// The signed registration, current schedule revision and current audience must
+// still be verified independently by the root caller.
+func (s *Store) GetPrivateReceiptReaderOccurrence(ctx context.Context, scope PrivateScope, id, occurrenceID uuid.UUID) (PrivateReceiptReaderOccurrence, error) {
+	var out PrivateReceiptReaderOccurrence
+	const query = `SELECT o.id,o.schedule_id,o.scheduled_at,o.state,o.session_id,o.run_id,o.private_revision,o.request_key,o.fingerprint
+	 FROM schedule_occurrences o JOIN schedules s ON s.id=o.schedule_id
+	 WHERE s.id=$1 AND s.private_binding=$2 AND s.private_workspace=$3 AND s.private_agent=$4
+	 AND s.deleted_at IS NULL AND o.id=$5`
+	err := s.Pool.QueryRow(ctx, query, id, scope.Binding, scope.Workspace, scope.Agent, occurrenceID).Scan(
+		&out.ID, &out.ScheduleID, &out.ScheduledAt, &out.State, &out.SessionID, &out.RunID,
+		&out.PrivateRevision, &out.RequestKey, &out.Fingerprint)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, schedule.Fail(404, "occurrence_not_found", "Occurrence not found.")
+	}
+	return out, err
+}
+
+// SameReceiptDatabase rejects standby, different clusters, databases and
+// postmaster instances. This is not an out-of-backup restore fence.
+type ReceiptDatabaseIdentity struct {
+	system, database, schema, oid, address, port, started string
+	recovery                                              bool
+}
+
+func ReceiptIdentity(ctx context.Context, source interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) (ReceiptDatabaseIdentity, error) {
+	const query = `SELECT system_identifier::text, current_database(), current_schema(),
+	 (SELECT oid::text FROM pg_database WHERE datname=current_database()),
+	 COALESCE(inet_server_addr()::text,'local'), current_setting('port'),
+	 pg_postmaster_start_time()::text, pg_is_in_recovery() FROM pg_control_system()`
+	var value ReceiptDatabaseIdentity
+	err := source.QueryRow(ctx, query).Scan(&value.system, &value.database, &value.schema, &value.oid,
+		&value.address, &value.port, &value.started, &value.recovery)
+	if err != nil {
+		return value, err
+	}
+	if value.recovery || value.system == "" || value.oid == "" || value.schema == "" {
+		return value, errors.New("private receipt database identity unavailable")
+	}
+	return value, nil
+}
+
+// ReceiptReaderAcquireGuard validates every connection as it leaves the pool.
+// An out-of-backup restore fence remains an independent release requirement.
+func ReceiptReaderAcquireGuard(expected ReceiptDatabaseIdentity) func(context.Context, *pgx.Conn) bool {
+	return func(ctx context.Context, conn *pgx.Conn) bool {
+		identity, err := ReceiptIdentity(ctx, conn)
+		return err == nil && identity == expected
+	}
+}
+
+func SameReceiptDatabase(ctx context.Context, writer, reader *Store) error {
+	if writer == nil || reader == nil || writer.Pool == nil || reader.Pool == nil {
+		return errors.New("private receipt database identity unavailable")
+	}
+	a, err := ReceiptIdentity(ctx, writer.Pool)
+	if err != nil {
+		return err
+	}
+	b, err := ReceiptIdentity(ctx, reader.Pool)
+	if err != nil {
+		return err
+	}
+	if a != b {
+		return errors.New("private receipt database identity mismatch")
 	}
 	return nil
 }

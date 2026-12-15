@@ -166,11 +166,13 @@ func serve(ctx context.Context, cfg config.Config) error {
 	servers := []*http.Server{{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}, {Handler: probes, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}}
 	failures := make(chan error, 4)
 	if address := os.Getenv("ORPHEUS_PRIVATE_SCHEDULES_ADDRESS"); address != "" {
-		privatePool, privateListener, privateServer, err := openPrivate(ctx, cfg, storage, address, coreClient)
+		privatePools, privateListener, privateServer, err := openPrivate(ctx, cfg, storage, address, coreClient)
 		if err != nil {
 			return fail("private_schedules", "cannot open private schedule listener", err)
 		}
-		defer privatePool.Close()
+		for _, pool := range privatePools {
+			defer pool.Close()
+		}
 		defer func() { _ = privateListener.Close() }()
 		servers = append(servers, privateServer)
 		go func() { failures <- privateServer.ServeTLS(privateListener, "", "") }()
@@ -312,7 +314,7 @@ func privateExecutionEnabled() bool {
 	return os.Getenv("ORPHEUS_PRIVATE_EXECUTION_VERIFIED") == "true"
 }
 
-func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, address string, coreClient httpserver.CoreReader) (*pgxpool.Pool, net.Listener, *http.Server, error) {
+func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, address string, coreClient httpserver.CoreReader) ([]*pgxpool.Pool, net.Listener, *http.Server, error) {
 	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if cfg.RevisionEpoch == "" {
@@ -333,7 +335,11 @@ func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, ad
 	if err != nil {
 		return nil, nil, nil, errors.New("invalid private listener server key pair")
 	}
-	peers, err := httpserver.PrivateTLS(cert, os.Getenv("ORPHEUS_PRIVATE_GATEWAY_WORKSPACE_PINS"))
+	readerPins, readerDSN := os.Getenv("ORPHEUS_PRIVATE_RECEIPT_READER_PINS"), os.Getenv("ORPHEUS_PRIVATE_RECEIPT_READER_DATABASE_URL")
+	if (readerPins == "") != (readerDSN == "") {
+		return nil, nil, nil, errors.New("private receipt reader requires both pins and read-only database URL")
+	}
+	peers, err := httpserver.PrivateTLSWithReaders(cert, os.Getenv("ORPHEUS_PRIVATE_GATEWAY_WORKSPACE_PINS"), readerPins)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -347,17 +353,55 @@ func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, ad
 		pool.Close()
 		return nil, nil, nil, err
 	}
+	pools := []*pgxpool.Pool{pool}
+	var reader *store.Store
+	if readerPins != "" {
+		readerConfig, err := config.DatabasePoolConfig(readerDSN)
+		if err != nil {
+			pool.Close()
+			return nil, nil, nil, errors.New("invalid private receipt reader database configuration")
+		}
+		writerIdentity, err := store.ReceiptIdentity(bounded, pool)
+		if err != nil {
+			pool.Close()
+			return nil, nil, nil, errors.New("private receipt database identity unavailable")
+		}
+		// Check each acquired physical connection, not one representative pool
+		// connection: a failover or proxy reconnect must never serve stale data.
+		readerConfig.BeforeAcquire = store.ReceiptReaderAcquireGuard(writerIdentity)
+		readerPool, err := pgxpool.NewWithConfig(bounded, readerConfig)
+		if err != nil {
+			pool.Close()
+			return nil, nil, nil, errors.New("cannot initialize private receipt reader database pool")
+		}
+		readerStore := *public
+		readerStore.Pool = readerPool
+		if err := readerStore.CheckPrivateReceiptReaderRole(bounded); err != nil {
+			readerPool.Close()
+			pool.Close()
+			return nil, nil, nil, err
+		}
+		if err := store.SameReceiptDatabase(bounded, &private, &readerStore); err != nil {
+			readerPool.Close()
+			pool.Close()
+			return nil, nil, nil, err
+		}
+		reader = &readerStore
+		pools = append(pools, readerPool)
+	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		pool.Close()
+		for _, p := range pools {
+			p.Close()
+		}
 		return nil, nil, nil, err
 	}
 	server := &http.Server{
-		Handler: httpserver.PrivateHandler(&private, cfg.RevisionEpoch, peers, coreClient), TLSConfig: peers.TLS,
+		Handler: httpserver.PrivateHandlerWithReader(&private, reader, cfg.RevisionEpoch, peers, coreClient), TLSConfig: peers.TLS,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384,
 	}
-	return pool, listener, server, nil
+	return pools, listener, server, nil
 }
 
 func openPrivateViewer(ctx context.Context, cfg config.Config, public *store.Store, address string) (func(), net.Listener, *http.Server, error) {
