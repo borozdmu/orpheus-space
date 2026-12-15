@@ -382,7 +382,9 @@ func TestLegacyViewerExactCurrentMapping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.Down(t.Context()); err != nil {
+	// Receipt-reader migration 20 follows legacy viewer 19; roll back both
+	// so this still exercises removal and recreation of the legacy registry.
+	if _, err := provider.DownTo(t.Context(), 18); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := provider.Up(t.Context()); err != nil {
