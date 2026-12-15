@@ -381,7 +381,7 @@ func openPrivate(ctx context.Context, cfg config.Config, public *store.Store, ad
 		}
 		// Check each acquired physical connection, not one representative pool
 		// connection: a failover or proxy reconnect must never serve stale data.
-		readerConfig.BeforeAcquire = store.ReceiptReaderAcquireGuard(writerIdentity)
+		readerConfig.PrepareConn = store.ReceiptReaderAcquireGuard(writerIdentity)
 		readerPool, err := pgxpool.NewWithConfig(bounded, readerConfig)
 		if err != nil {
 			pool.Close()

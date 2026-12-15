@@ -563,10 +563,11 @@ func ReceiptIdentity(ctx context.Context, source interface {
 
 // ReceiptReaderAcquireGuard validates every connection as it leaves the pool.
 // An out-of-backup restore fence remains an independent release requirement.
-func ReceiptReaderAcquireGuard(expected ReceiptDatabaseIdentity) func(context.Context, *pgx.Conn) bool {
-	return func(ctx context.Context, conn *pgx.Conn) bool {
+func ReceiptReaderAcquireGuard(expected ReceiptDatabaseIdentity) func(context.Context, *pgx.Conn) (bool, error) {
+	return func(ctx context.Context, conn *pgx.Conn) (bool, error) {
 		identity, err := ReceiptIdentity(ctx, conn)
-		return err == nil && identity == expected
+		// A failed check destroys this connection and retries acquisition, as BeforeAcquire did.
+		return err == nil && identity == expected, nil
 	}
 }
 

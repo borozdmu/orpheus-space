@@ -29,10 +29,6 @@ type PrivatePeers struct {
 	readerByPin    map[[sha256.Size]byte]string
 }
 
-func PrivateTLS(cert tls.Certificate, rawPins string) (*PrivatePeers, error) {
-	return PrivateTLSWithReaders(cert, rawPins, "")
-}
-
 // PrivateTLSWithReaders leaves existing gateway pins unchanged and gives the
 // separate receipt-reader pins a strictly read-only server-side role.
 func PrivateTLSWithReaders(cert tls.Certificate, rawPins, rawReaderPins string) (*PrivatePeers, error) {
@@ -128,14 +124,10 @@ func canonicalUUID(raw string) uuid.UUID {
 	return id
 }
 
-// PrivateHandler must only be served on the dedicated encrypted listener. It
-// rechecks the TLS peer even if accidentally mounted by an HTTP caller.
-func PrivateHandler(storage *store.Store, epoch string, peers *PrivatePeers, core CoreReader) http.Handler {
-	return PrivateHandlerWithReader(storage, nil, epoch, peers, core)
-}
-
-// PrivateHandlerWithReader never routes a receipt-reader request to the
-// write-capable pool. Both the HTTP role and DB role must be configured.
+// PrivateHandlerWithReader must only be served on the dedicated TLS listener.
+// It rechecks the TLS peer even if accidentally mounted by an HTTP caller.
+// It never routes a receipt-reader request to the write-capable pool. Both the
+// HTTP role and DB role must be configured.
 func PrivateHandlerWithReader(storage, reader *store.Store, epoch string, peers *PrivatePeers, core CoreReader) http.Handler {
 	p := privateHTTP{store: storage, epoch: epoch, core: core}
 	ro := privateHTTP{store: reader, epoch: epoch}

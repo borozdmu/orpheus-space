@@ -133,7 +133,7 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	checkedConfig := readerDB.Config()
 	var acquisitions atomic.Int64
 	guard := store.ReceiptReaderAcquireGuard(identity)
-	checkedConfig.BeforeAcquire = func(ctx context.Context, conn *pgx.Conn) bool {
+	checkedConfig.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
 		acquisitions.Add(1)
 		return guard(ctx, conn)
 	}
@@ -153,7 +153,7 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	}
 	wrongConfig := readerDB.Config()
 	wrongConfig.ConnConfig.RuntimeParams["search_path"] = "pg_catalog"
-	wrongConfig.BeforeAcquire = guard
+	wrongConfig.PrepareConn = guard
 	wrongPool, err := pgxpool.NewWithConfig(t.Context(), wrongConfig)
 	if err != nil {
 		t.Fatal(err)
