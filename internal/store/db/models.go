@@ -39,6 +39,12 @@ type LegacyScheduleViewerEnrollment struct {
 	RevokedAt           *time.Time `json:"revoked_at"`
 }
 
+type PrivateReceiptReaderOccurrenceDigest struct {
+	ID                uuid.UUID `json:"id"`
+	ScheduleID        uuid.UUID `json:"schedule_id"`
+	RequestBodySha256 string    `json:"request_body_sha256"`
+}
+
 type PrivateScheduleReceipt struct {
 	Operation       string    `json:"operation"`
 	Key             uuid.UUID `json:"key"`
