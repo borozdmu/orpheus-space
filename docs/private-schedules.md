@@ -1,38 +1,38 @@
 # Private schedules (opt-in, gateway only)
 
-## Отдельный читатель квитанций
+## Separate receipt reader
 
-Опциональный peer чтения включается только совместным заданием
-`ORPHEUS_PRIVATE_RECEIPT_READER_PINS` (JSON: SPKI → workspace) и
-`ORPHEUS_PRIVATE_RECEIPT_READER_DATABASE_URL`. Его ключ нельзя одновременно
-использовать как gateway key. Разрешены только POST проверки create-receipt,
-GET точной карточки и GET конкретной occurrence по её ID; список и результат
-occurrences недоступны. Workspace, agent и binding проверяются как обычно.
-Capability `space-private-receipt-reader.v3` явно объявляет формат точечной
-occurrence `exact-v2`; она отличается от обычной карточки истории и не должна
-передаваться старому клиенту истории как совместимая структура. Помимо прежних
-полей она возвращает `request_body_sha256` — SHA-256 фактически подготовленных
-байтов `request_body`, вычисленный SQL, а не `fingerprint`; тело не раскрывается.
-Существующие gateway peers и их права не меняются.
+The optional reader peer is enabled only by setting
+`ORPHEUS_PRIVATE_RECEIPT_READER_PINS` (JSON: SPKI → workspace) and
+`ORPHEUS_PRIVATE_RECEIPT_READER_DATABASE_URL` together. Its key must not also
+be used as a gateway key. Only POST create-receipt verification,
+GET of the exact card and GET of a specific occurrence by its ID are allowed; the list
+and result of occurrences are unavailable. Workspace, agent and binding are checked as usual.
+Capability `space-private-receipt-reader.v3` explicitly declares the exact
+occurrence format `exact-v2`; it differs from the ordinary history card and must not
+be passed to an old history client as a compatible structure. In addition to the previous
+fields it returns `request_body_sha256` — the SHA-256 of the actually prepared
+bytes of `request_body`, computed by SQL, not `fingerprint`; the body is not disclosed.
+Existing gateway peers and their rights are unchanged.
 
-После миграций 18, 20 и 21 оператор отдельно создаёт непривилегированный login
-`space_private_receipt_reader` с SELECT на `schedules` и `private_schedule_receipts`,
-а в `schedule_occurrences` — только на колонки `id`, `schedule_id`, `scheduled_at`,
+After migrations 18, 20 and 21, the operator separately creates an unprivileged login
+`space_private_receipt_reader` with SELECT on `schedules` and `private_schedule_receipts`,
+and on `schedule_occurrences` only on the columns `id`, `schedule_id`, `scheduled_at`,
 `state`, `session_id`, `run_id`, `private_revision`, `request_key`, `fingerprint`.
-Оператор переназначает owner view `private_receipt_reader_occurrence_digests`
-(`security_barrier=true`) на `space_private_api` без superuser, CREATE и
-rolbypassrls и явно выдаёт `SELECT` на эту view только читателю.
-`request_body` и остальные колонки недоступны; остальные права и доступ к sequences
-не выдаются. `private_revision` позволяет потребителю сверить ревизию, при которой
-подготовлен запуск, с текущей карточкой, но не делает эту проверку атомарной. Роль
-может SQL-чтением видеть private строки всех команд; доступ к SQL-учётной записи
-должен быть только у сервера, а ограничение области выполняется HTTP-обработчиком.
-Приложение отказывает при лишних правах в текущей схеме, standby или
-несовпадении identity БД; каждый reader acquire повторно сверяет физическую
-identity. Эти проверки не заменяют аудит прав в остальных схемах, функций,
-а также внешний fence и ротацию эпохи при restore. Работа через pooler или
-failover без проверки этих условий к выпуску не готова. Получение
-`pg_control_system()` проверено на PostgreSQL 16, другие версии не подтверждены.
+The operator reassigns ownership of view `private_receipt_reader_occurrence_digests`
+(`security_barrier=true`) to `space_private_api` without superuser, CREATE and
+rolbypassrls and explicitly grants `SELECT` on this view only to the reader.
+`request_body` and the remaining columns are unavailable; other rights and access to sequences
+are not granted. `private_revision` lets the consumer compare the revision at which
+the run was prepared with the current card, but does not make this check atomic. The role
+can see private rows of all teams by SQL reads; access to the SQL account
+must be only at the server, and scope restriction is enforced by the HTTP handler.
+The application fails on excess privileges in the current schema, standby or
+database identity mismatch; each reader acquire rechecks the physical
+identity. These checks do not replace a privilege audit in other schemas or functions,
+or the external fence and epoch rotation on restore. Operation through a pooler or
+failover without verifying these conditions is not ready for release. Obtaining
+`pg_control_system()` is verified on PostgreSQL 16; other versions are unconfirmed.
 
 Private schedules have an immutable `(workspace, agent generation, binding UUID, owner, profile, template, services, session mode)` and start paused. They are never public Space schedules. Public API keys, SAML users and SAML admins cannot enumerate, read, edit or delete one, or read its history or results. The legacy portal and existing schedule semantics are unchanged. This API is not the admin cabinet or a browser interface.
 
