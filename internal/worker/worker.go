@@ -21,12 +21,50 @@ type Core interface {
 	ActiveRun(context.Context, uuid.UUID) (*uuid.UUID, error)
 }
 type Worker struct {
-	Poll  time.Duration
-	Store *store.Store
-	Core  Core
-	Build store.BuildSnapshot
-	Now   func() time.Time
-	Check func(context.Context) error
+	Poll        time.Duration
+	Store       *store.Store
+	Core        Core
+	PrivateCore Core
+	Build       store.BuildSnapshot
+	Now         func() time.Time
+	Check       func(context.Context) error
+}
+
+func (w *Worker) coreFor(occ db.ScheduleOccurrence) (Core, error) {
+	if occ.PrivateRevision == nil {
+		return w.Core, nil
+	}
+	if w.PrivateCore == nil {
+		return nil, errors.New("worker: private core client is not configured")
+	}
+	return w.PrivateCore, nil
+}
+
+func (w *Worker) dispatchOccurrence(ctx context.Context, occ db.ScheduleOccurrence) (coreapi.Accepted, error) {
+	client, err := w.coreFor(occ)
+	if err != nil {
+		return coreapi.Accepted{}, err
+	}
+	if occ.PrivateRevision != nil {
+		ctx = core.SingleDispatchAttempt(ctx)
+	}
+	return client.Dispatch(ctx, *occ.RequestPath, occ.RequestBody, occ.RequestKey)
+}
+
+func (w *Worker) activeRun(ctx context.Context, occ db.ScheduleOccurrence, sid uuid.UUID) (*uuid.UUID, error) {
+	client, err := w.coreFor(occ)
+	if err != nil {
+		return nil, err
+	}
+	return client.ActiveRun(ctx, sid)
+}
+
+func (w *Worker) runStatus(ctx context.Context, occ db.ScheduleOccurrence, sid, rid uuid.UUID) (coreapi.Run, error) {
+	client, err := w.coreFor(occ)
+	if err != nil {
+		return coreapi.Run{}, err
+	}
+	return client.Run(ctx, sid, rid)
 }
 
 func (w *Worker) now() time.Time {
@@ -52,7 +90,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 	if err := w.work(ctx); err != nil {
 		return err
 	}
-	ids, err := db.New(w.Store.Pool).DueSchedules(ctx, new(w.now()))
+	ids, err := db.New(w.Store.Pool).DueSchedules(ctx, db.DueSchedulesParams{AllowPrivate: w.Store.PrivateExecution, Now: w.now()})
 	if err != nil {
 		return err
 	}
@@ -67,7 +105,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 	return w.work(ctx)
 }
 func (w *Worker) work(ctx context.Context) error {
-	rows, err := db.New(w.Store.Pool).WorkOccurrences(ctx, new(w.now()))
+	rows, err := db.New(w.Store.Pool).WorkOccurrences(ctx, db.WorkOccurrencesParams{AllowPrivate: w.Store.PrivateExecution, Now: w.now()})
 	if err != nil {
 		return err
 	}
@@ -89,6 +127,9 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 			return err
 		}
 	}
+	if _, err := w.coreFor(occ); err != nil {
+		return err
+	}
 	if occ.State == "accepted" {
 		return w.observe(ctx, occ)
 	}
@@ -99,10 +140,10 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 	if occ.ErrorCode != nil && *occ.ErrorCode == "session_busy" {
 		sid, err := uuid.Parse(strings.TrimSuffix(strings.TrimPrefix(*occ.RequestPath, "/api/v1/sessions/"), "/runs"))
 		if err == nil {
-			active, readErr := w.Core.ActiveRun(ctx, sid)
+			active, readErr := w.activeRun(ctx, occ, sid)
 			wait := readErr != nil
 			if readErr == nil && active != nil {
-				run, e := w.Core.Run(ctx, sid, *active)
+				run, e := w.runStatus(ctx, occ, sid, *active)
 				wait = e != nil || !core.Terminal(run.Status)
 			}
 			if wait {
@@ -111,14 +152,17 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 		}
 	}
 	previousUncertainty := occ.Uncertain
-	occ, err = q.MarkAttempt(ctx, db.MarkAttemptParams{ID: occ.ID, UpdatedAt: w.now()})
+	occ, err = w.Store.MarkAttempt(ctx, occ, w.now())
 	if err != nil {
 		return err
+	}
+	if occ.State != "dispatching" {
+		return nil
 	}
 	if err = w.check(ctx); err != nil {
 		return err
 	}
-	accepted, err := w.Core.Dispatch(ctx, *occ.RequestPath, occ.RequestBody, occ.RequestKey)
+	accepted, err := w.dispatchOccurrence(ctx, occ)
 	if err == nil {
 		return w.Store.Accept(ctx, occ, accepted.SessionID, accepted.RunID, w.now())
 	}
@@ -138,7 +182,7 @@ func (w *Worker) reconcile(ctx context.Context, occ db.ScheduleOccurrence) error
 }
 func (w *Worker) observe(ctx context.Context, occ db.ScheduleOccurrence) error {
 	q := db.New(w.Store.Pool)
-	run, err := w.Core.Run(ctx, *occ.SessionID, *occ.RunID)
+	run, err := w.runStatus(ctx, occ, *occ.SessionID, *occ.RunID)
 	if err == nil && core.Terminal(run.Status) && run.FinishedAt == nil {
 		err = &core.Failure{Code: "core_invalid_response", Uncertain: true}
 	}

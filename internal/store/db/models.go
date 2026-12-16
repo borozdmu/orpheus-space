@@ -29,6 +29,32 @@ type BrowserSession struct {
 	Email       *string   `json:"email"`
 }
 
+type LegacyScheduleViewerEnrollment struct {
+	BindingID           uuid.UUID  `json:"binding_id"`
+	ScheduleID          uuid.UUID  `json:"schedule_id"`
+	Workspace           string     `json:"workspace"`
+	AgentGeneration     string     `json:"agent_generation"`
+	RouteEvidenceDigest string     `json:"route_evidence_digest"`
+	RouteStateDigest    string     `json:"route_state_digest"`
+	RevokedAt           *time.Time `json:"revoked_at"`
+}
+
+type PrivateReceiptReaderOccurrenceDigest struct {
+	ID                uuid.UUID `json:"id"`
+	ScheduleID        uuid.UUID `json:"schedule_id"`
+	RequestBodySha256 string    `json:"request_body_sha256"`
+}
+
+type PrivateScheduleReceipt struct {
+	Operation       string    `json:"operation"`
+	Key             uuid.UUID `json:"key"`
+	BindingID       uuid.UUID `json:"binding_id"`
+	ScheduleID      uuid.UUID `json:"schedule_id"`
+	Fingerprint     string    `json:"fingerprint"`
+	EpochBinding    string    `json:"epoch_binding"`
+	AppliedRevision int64     `json:"applied_revision"`
+}
+
 type Schedule struct {
 	ID                  uuid.UUID  `json:"id"`
 	Sequence            *int64     `json:"sequence"`
@@ -50,6 +76,11 @@ type Schedule struct {
 	Profile             string     `json:"profile"`
 	Template            string     `json:"template"`
 	Services            []string   `json:"services"`
+	EditRevision        int64      `json:"edit_revision"`
+	OwnerRevision       int64      `json:"owner_revision"`
+	PrivateWorkspace    *string    `json:"private_workspace"`
+	PrivateAgent        *string    `json:"private_agent"`
+	PrivateBinding      *uuid.UUID `json:"private_binding"`
 }
 
 type ScheduleCreateKey struct {
@@ -84,4 +115,14 @@ type ScheduleOccurrence struct {
 	FinishedAt         *time.Time `json:"finished_at"`
 	RunErrorCode       *string    `json:"run_error_code"`
 	SyncErrorCode      *string    `json:"sync_error_code"`
+	PrivateRevision    *string    `json:"private_revision"`
+}
+
+type ScheduleUpdateReceipt struct {
+	Key             uuid.UUID `json:"key"`
+	Fingerprint     string    `json:"fingerprint"`
+	ScheduleID      uuid.UUID `json:"schedule_id"`
+	OwnerRevision   int64     `json:"owner_revision"`
+	AppliedRevision int64     `json:"applied_revision"`
+	EpochBinding    string    `json:"epoch_binding"`
 }

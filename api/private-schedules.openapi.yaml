@@ -1,0 +1,338 @@
+openapi: 3.1.0
+info:
+  title: Orpheus Space private schedule gateway API
+  version: 1.0.0
+  description: Private TLS 1.3 endpoint. The mutually authenticated client's SPKI is pinned to one workspace.
+security:
+  - pinnedGateway: []
+paths:
+  /internal/v1/private-schedules:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+    get:
+      operationId: listPrivateSchedules
+      description: Server-only metadata for an exact private workspace and agent. Omit Schedule-Binding. No full prompt is disclosed.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: If-Schedule-Inventory-Revision
+          in: header
+          schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+      responses:
+        '200':
+          description: A page of scoped metadata.
+          headers:
+            Schedule-Inventory-Revision:
+              schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryPage'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createPrivateSchedule
+      parameters:
+        - $ref: '#/components/parameters/Binding'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Create'
+      responses:
+        '201':
+          $ref: '#/components/responses/Schedule'
+        default:
+          $ref: '#/components/responses/Error'
+  /internal/v1/private-schedules/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+    get:
+      operationId: getPrivateSchedule
+      responses:
+        '200':
+          $ref: '#/components/responses/Schedule'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: editPrivateSchedule
+      parameters:
+        - $ref: '#/components/parameters/Key'
+        - name: If-Schedule-Revision
+          in: header
+          required: true
+          schema:
+            $ref: '#/components/schemas/Revision'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Edit'
+      responses:
+        '200':
+          $ref: '#/components/responses/Schedule'
+        default:
+          $ref: '#/components/responses/Error'
+  /internal/v1/private-schedules/{id}/metadata:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+    get:
+      operationId: getPrivateScheduleMetadata
+      responses:
+        '200':
+          description: Exact scoped metadata without the prompt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InventoryItem'}
+        default:
+          $ref: '#/components/responses/Error'
+  /internal/v1/private-schedules/create-receipt:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+      - $ref: '#/components/parameters/Key'
+    get:
+      operationId: getPrivateCreateReceipt
+      description: Unknown is not failure proof or permission to reissue.
+      responses:
+        '200':
+          $ref: '#/components/responses/Receipt'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: verifyPrivateCreateReceipt
+      description: Read-only comparison against the normalized creation input. Unknown includes mismatch and is not permission to reissue.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Create'}
+      responses:
+        '200':
+          $ref: '#/components/responses/Receipt'
+        default:
+          $ref: '#/components/responses/Error'
+  /internal/v1/private-schedules/{id}/edit-receipt:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+      - $ref: '#/components/parameters/Key'
+    get:
+      operationId: getPrivateEditReceipt
+      description: Unknown is not failure proof or permission to reissue.
+      responses:
+        '200':
+          $ref: '#/components/responses/Receipt'
+        default:
+          $ref: '#/components/responses/Error'
+  /internal/v1/private-schedules/{id}/occurrences:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+    get:
+      operationId: listPrivateOccurrences
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Scoped occurrence history.
+          content:
+            application/json:
+              schema:
+                $ref: './openapi.yaml#/components/schemas/OccurrencePage'
+        default:
+          $ref: '#/components/responses/Error'
+  /internal/v1/private-schedules/{id}/occurrences/{occurrence}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+      - $ref: '#/components/parameters/Occurrence'
+    get:
+      operationId: getPrivateOccurrence
+      responses:
+        '200':
+          description: Scoped occurrence status.
+          content:
+            application/json:
+              schema:
+                $ref: './openapi.yaml#/components/schemas/Occurrence'
+        default:
+          $ref: '#/components/responses/Error'
+  /internal/v1/private-schedules/{id}/occurrences/{occurrence}/result:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Agent'
+      - $ref: '#/components/parameters/Binding'
+      - $ref: '#/components/parameters/Occurrence'
+    get:
+      operationId: getPrivateOccurrenceResult
+      responses:
+        '200':
+          description: Scoped live Core result. Never forward before the gateway's current data-scope check.
+          content:
+            application/json:
+              schema:
+                $ref: './openapi.yaml#/components/schemas/OccurrenceResult'
+        default:
+          $ref: '#/components/responses/Error'
+
+components:
+  securitySchemes:
+    pinnedGateway:
+      type: mutualTLS
+  parameters:
+    Workspace:
+      name: Schedule-Workspace
+      in: header
+      required: true
+      schema:
+        $ref: '#/components/schemas/ScopeComponent'
+    Agent:
+      name: Schedule-Agent
+      in: header
+      required: true
+      schema:
+        $ref: '#/components/schemas/ScopeComponent'
+    Binding:
+      name: Schedule-Binding
+      in: header
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    Key:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    Occurrence:
+      name: occurrence
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    Cursor:
+      name: cursor
+      in: query
+      schema: {type: string}
+  schemas:
+    ScopeComponent:
+      type: string
+      pattern: '^[A-Za-z0-9._:-]{1,200}$'
+    UUID:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      not:
+        const: 00000000-0000-0000-0000-000000000000
+    Revision:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{43}$'
+    Create:
+      type: object
+      additionalProperties: false
+      required: [name, prompt, cron, timezone, owner_email]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        prompt: {type: string, minLength: 1}
+        cron: {type: string}
+        timezone: {type: string}
+        owner_email: {type: string, format: email}
+        status: {const: paused}
+        session_mode: {const: new}
+        model: {type: [string, 'null'], minLength: 1}
+        services: {type: array, items: {type: string}}
+        profile: {type: string}
+        template: {type: string}
+    Edit:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        prompt: {type: string, minLength: 1}
+        cron: {type: string}
+        timezone: {type: string}
+        status: {type: string, enum: [active, paused]}
+        model: {type: [string, 'null'], minLength: 1}
+    InventoryPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/InventoryItem'}
+        next_cursor: {type: [string, 'null']}
+    InventoryItem:
+      type: object
+      required: [id, binding_id, name, cron, timezone, status, next_run_at, revision]
+      properties:
+        id: {$ref: '#/components/schemas/UUID'}
+        binding_id: {$ref: '#/components/schemas/UUID'}
+        name: {type: string}
+        cron: {type: string}
+        timezone: {type: string}
+        status: {type: string, enum: [active, paused]}
+        next_run_at: {type: [string, 'null'], format: date-time}
+        revision: {$ref: '#/components/schemas/Revision'}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [status, schedule_id, applied_revision]
+      oneOf:
+        - properties:
+            status: {const: applied}
+            schedule_id: {$ref: '#/components/schemas/UUID'}
+            applied_revision: {$ref: '#/components/schemas/Revision'}
+        - properties:
+            status: {const: unknown}
+            schedule_id: {type: 'null'}
+            applied_revision: {type: 'null'}
+  responses:
+    Schedule:
+      description: Current private card; its public URL is always null.
+      headers:
+        Schedule-Revision:
+          schema:
+            $ref: '#/components/schemas/Revision'
+      content:
+        application/json:
+          schema:
+            $ref: './openapi.yaml#/components/schemas/Schedule'
+    Receipt:
+      description: Positive commit receipt or unknown.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Receipt'
+    Error:
+      description: Request refused, conflicted, unavailable or outcome unknown. A transport or internal failure proves nothing about commit.

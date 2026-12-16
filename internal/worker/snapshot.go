@@ -83,6 +83,9 @@ func Builder(cfg config.Config) store.BuildSnapshot {
 			ScheduledAt: occ.ScheduledAt.In(location), DispatchedAt: now.In(location),
 			Timezone: row.Timezone,
 		}
+		if row.PrivateBinding != nil {
+			fields.OwnerEmail = nil
+		}
 		if lastSuccess != nil {
 			fields.LastSuccessfulRun = new(successTimes(lastSuccess, location))
 		}
@@ -108,7 +111,7 @@ func Builder(cfg config.Config) store.BuildSnapshot {
 		}
 		raw, err := json.Marshal(body)
 		if err == nil {
-			raw, err = bindRequest(raw, binding, scope, row, occ, now)
+			raw, err = bindRequest(raw, binding, scope, row, occ, now, cfg.RevisionEpoch)
 		}
 		snapshot.Body = raw
 		return snapshot, err

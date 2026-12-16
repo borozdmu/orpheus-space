@@ -14,11 +14,31 @@ func fixture(t *testing.T) string {
 	if err := os.WriteFile(path, []byte("[execution.agent]\nprofile='default'\n[execution.sandbox]\ntemplate='codex'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for k, v := range map[string]string{"WORKER_POLL_SECONDS": "1", "ORPHEUS_BASE_URL": "", "ORPHEUS_API_KEY": "", "DATABASE_URL": "postgres://user:pass@localhost/db", "ORPHEUS_CONFIG_FILE": path, "PUBLIC_API_KEYS": "[\"test-key\"]", "ORPHEUS_BROWSER_AUTH": "api_only", "ORPHEUS_PUBLIC_URL": "", "MAX_REQUEST_BYTES": "1048576", "ORPHEUS_PORT": "8000", "ORPHEUS_SYSTEM_PORT": "9100"} {
+	for k, v := range map[string]string{"WORKER_POLL_SECONDS": "1", "ORPHEUS_BASE_URL": "", "ORPHEUS_API_KEY": "", "DATABASE_URL": "postgres://user:pass@localhost/db", "ORPHEUS_CONFIG_FILE": path, "PUBLIC_API_KEYS": "[\"test-key\"]", "ORPHEUS_BROWSER_AUTH": "api_only", "ORPHEUS_PUBLIC_URL": "", "ORPHEUS_SCHEDULE_REVISION_EPOCH": "", "MAX_REQUEST_BYTES": "1048576", "ORPHEUS_PORT": "8000", "ORPHEUS_SYSTEM_PORT": "9100"} {
 		t.Setenv(k, v)
 	}
 	return path
 }
+func TestRevisionEpoch(t *testing.T) {
+	fixture(t)
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{
+		{"", true},
+		{"2d012e19-8f78-4ad0-8271-935b383a80de", true},
+		{"00000000-0000-0000-0000-000000000000", false},
+		{"2D012E19-8F78-4AD0-8271-935B383A80DE", false},
+		{"invalid", false},
+	} {
+		t.Setenv("ORPHEUS_SCHEDULE_REVISION_EPOCH", tc.value)
+		cfg, err := Load()
+		if (err == nil) != tc.valid || err == nil && cfg.RevisionEpoch != tc.value {
+			t.Fatalf("epoch %q: %#v %v", tc.value, cfg, err)
+		}
+	}
+}
+
 func TestConfigModesAndEnvironment(t *testing.T) {
 	fixture(t)
 	cfg, err := Load()
@@ -172,5 +192,58 @@ func TestWorkerDoesNotLoadSAML(t *testing.T) {
 	t.Setenv("ORPHEUS_BROWSER_AUTH", "invalid")
 	if _, err := LoadWorker(); err == nil {
 		t.Fatal("worker accepted unknown mode")
+	}
+}
+
+func TestPrivateWorkerEndpointConfiguration(t *testing.T) {
+	fixture(t)
+	t.Setenv("ORPHEUS_BASE_URL", "http://core.test")
+	t.Setenv("ORPHEUS_API_KEY", "core-secret")
+	t.Setenv("ORPHEUS_PRIVATE_EXECUTION_VERIFIED", "false")
+	t.Setenv("ORPHEUS_PRIVATE_WORKER_URL", "https://invalid.example")
+	t.Setenv("ORPHEUS_PRIVATE_WORKER_API_KEY", "core-secret")
+	cfg, err := LoadWorker()
+	if err != nil || cfg.PrivateWorkerURL != "" || cfg.PrivateWorkerAPIKey != "" {
+		t.Fatal("disabled private execution changed legacy worker configuration", cfg, err)
+	}
+	t.Setenv("ORPHEUS_PRIVATE_EXECUTION_VERIFIED", "true")
+	for _, tc := range []struct {
+		name, rawURL, key string
+		valid             bool
+	}{
+		{"valid-low", "http://127.0.0.1:1024", "private-secret", true},
+		{"valid-high", "http://127.0.0.1:65535", "private-secret", true},
+		{"missing-url", "", "private-secret", false},
+		{"missing-key", "http://127.0.0.1:19447", "", false},
+		{"blank-key", "http://127.0.0.1:19447", "   ", false},
+		{"shared-key", "http://127.0.0.1:19447", "core-secret", false},
+		{"https", "https://127.0.0.1:19447", "private-secret", false},
+		{"hostname", "http://localhost:19447", "private-secret", false},
+		{"other-loopback", "http://127.0.0.2:19447", "private-secret", false},
+		{"ipv6", "http://[::1]:19447", "private-secret", false},
+		{"port-low", "http://127.0.0.1:1023", "private-secret", false},
+		{"port-high", "http://127.0.0.1:65536", "private-secret", false},
+		{"port-zero", "http://127.0.0.1:0", "private-secret", false},
+		{"port-leading-zero", "http://127.0.0.1:019447", "private-secret", false},
+		{"path", "http://127.0.0.1:19447/api", "private-secret", false},
+		{"slash", "http://127.0.0.1:19447/", "private-secret", false},
+		{"query", "http://127.0.0.1:19447?x=1", "private-secret", false},
+		{"fragment", "http://127.0.0.1:19447#x", "private-secret", false},
+		{"userinfo", "http://user@127.0.0.1:19447", "private-secret", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ORPHEUS_PRIVATE_WORKER_URL", tc.rawURL)
+			t.Setenv("ORPHEUS_PRIVATE_WORKER_API_KEY", tc.key)
+			cfg, err := LoadWorker()
+			if (err == nil) != tc.valid {
+				t.Fatalf("%#v %v", cfg, err)
+			}
+			if tc.valid && (cfg.PrivateWorkerURL != tc.rawURL || cfg.PrivateWorkerAPIKey != tc.key) {
+				t.Fatal(cfg)
+			}
+			if err != nil && (strings.Contains(err.Error(), "private-secret") || strings.Contains(err.Error(), "core-secret")) {
+				t.Fatal("private configuration error leaked the secret")
+			}
+		})
 	}
 }
