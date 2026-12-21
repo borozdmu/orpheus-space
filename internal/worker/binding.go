@@ -2,8 +2,10 @@ package worker
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus-space/internal/config"
 	"github.com/orpheus-agents/orpheus-space/internal/schedule"
 	"github.com/orpheus-agents/orpheus-space/internal/store"
@@ -11,6 +13,15 @@ import (
 )
 
 func selectBinding(cfg config.Config, row db.Schedule, services []string) (*config.ExecutionBinding, map[string]any, error) {
+	if row.OwnerEmail != nil && strings.HasPrefix(*row.OwnerEmail, "provider:") {
+		// The private dispatch service authenticates each occurrence. A
+		// Provider principal cannot borrow a legacy owner's scope or hooks.
+		if row.PrivateBinding == nil || *row.PrivateBinding == uuid.Nil || row.PrivateWorkspace == nil ||
+			!schedule.ValidProviderOwner(*row.OwnerEmail, *row.PrivateWorkspace) {
+			return nil, nil, schedule.Invalid("owner_email")
+		}
+		return nil, nil, nil
+	}
 	var selected *config.ExecutionBinding
 	for _, service := range services {
 		binding, ok := cfg.Execution.Bindings[service]
