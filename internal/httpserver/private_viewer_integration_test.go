@@ -259,6 +259,13 @@ func TestPrivateViewerCurrentCommit(t *testing.T) {
 	if observation() != o2 {
 		t.Fatal("viewer up/down changed current data")
 	}
+	permit := requestBody(fixtureProviderPermit(o2), signer, viewerDomain, audience)
+	assert(reader, "POST", path+"/read", permit, scope, 200)
+	if _, err := management.DeletePrivate(t.Context(), scope, task.ID, epoch, updated, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	assert(observer, "GET", path+"/observe", "", scope, 404)
+	assert(reader, "POST", path+"/read", permit, scope, 403)
 }
 
 func TestPrivateInventoryRevisionFence(t *testing.T) {
@@ -308,7 +315,8 @@ func TestPrivateInventoryRevisionFence(t *testing.T) {
 	if err != nil || cursor == nil {
 		t.Fatal(cursor, err)
 	}
-	if _, _, err := storage.UpdatePrivate(t.Context(), scope, first.ID, []byte(`{"cron":"0 13 * * *"}`), epoch, firstRev, uuid.New()); err != nil {
+	_, updated, err := storage.UpdatePrivate(t.Context(), scope, first.ID, []byte(`{"cron":"0 13 * * *"}`), epoch, firstRev, uuid.New())
+	if err != nil {
 		t.Fatal(err)
 	}
 	assertConflict(*cursor, generation)
@@ -316,9 +324,7 @@ func TestPrivateInventoryRevisionFence(t *testing.T) {
 	if err != nil || cursor == nil {
 		t.Fatal(cursor, err)
 	}
-	// No public/private HTTP delete is added. A trusted retirement writer is
-	// used only in this throwaway schema to prove membership deletion fencing.
-	if _, err := storage.Pool.Exec(t.Context(), "UPDATE schedules SET deleted_at=now() WHERE id=$1", first.ID); err != nil {
+	if _, err := storage.DeletePrivate(t.Context(), scope, first.ID, epoch, updated, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 	assertConflict(*cursor, generation)

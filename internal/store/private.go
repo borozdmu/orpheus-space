@@ -53,7 +53,7 @@ func validPrivateModel(model *string) bool {
 	return model == nil || !strings.ContainsRune(*model, 0)
 }
 
-func lookupPrivate(ctx context.Context, q *db.Queries, scope PrivateScope, key uuid.UUID, op string) (db.PrivateScheduleReceipt, error) {
+func lookupPrivate(ctx context.Context, q *db.Queries, scope PrivateScope, key uuid.UUID, op string) (db.GetPrivateReceiptRow, error) {
 	return q.GetPrivateReceipt(ctx, db.GetPrivateReceiptParams{
 		Operation: op, BindingID: scope.Binding, Key: key, Workspace: &scope.Workspace, Agent: &scope.Agent,
 	})
@@ -72,6 +72,7 @@ func privateReceipt(ctx context.Context, q *db.Queries, scope PrivateScope, id, 
 type PrivateReceipt struct {
 	ScheduleID      uuid.UUID
 	AppliedRevision string
+	DeletedAt       *time.Time
 }
 
 func (s *Store) LookupPrivateReceipt(ctx context.Context, scope PrivateScope, id, key uuid.UUID, epoch string) (*PrivateReceipt, error) {
@@ -89,7 +90,7 @@ func (s *Store) LookupPrivateReceipt(ctx context.Context, scope PrivateScope, id
 	if r.EpochBinding != receiptEpochBinding(epoch) || (id != uuid.Nil && r.ScheduleID != id) {
 		return nil, nil
 	}
-	return &PrivateReceipt{ScheduleID: r.ScheduleID, AppliedRevision: Revision(epoch, r.ScheduleID, r.AppliedRevision)}, nil
+	return &PrivateReceipt{ScheduleID: r.ScheduleID, AppliedRevision: Revision(epoch, r.ScheduleID, r.AppliedRevision), DeletedAt: r.DeletedAt}, nil
 }
 
 // VerifyPrivateCreateReceipt compares the submitted normalized input with the
@@ -216,7 +217,7 @@ func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedu
 	return record(r), Revision(epoch, id, r.EditRevision), nil
 }
 
-func replayPrivateCreate(ctx context.Context, q *db.Queries, r db.PrivateScheduleReceipt, scope PrivateScope, epoch, fingerprint string) (schedule.Schedule, string, error) {
+func replayPrivateCreate(ctx context.Context, q *db.Queries, r db.GetPrivateReceiptRow, scope PrivateScope, epoch, fingerprint string) (schedule.Schedule, string, error) {
 	if r.EpochBinding != receiptEpochBinding(epoch) || r.Fingerprint != fingerprint {
 		return schedule.Schedule{}, "", privateConflict()
 	}
@@ -251,6 +252,38 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 			return empty, "", schedule.Invalid(name)
 		}
 	}
+	return s.mutatePrivate(ctx, scope, id, epoch, revision, key, privateChange{fingerprint: fingerprint, patch: patch})
+}
+
+// DeletePrivate is a terminal edit. The request has no patch and its fingerprint
+// cannot be confused with a pause under the same edit key.
+func (s *Store) DeletePrivate(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch, revision string, key uuid.UUID) (*PrivateReceipt, error) {
+	sum := sha256.Sum256(fmt.Appendf(nil, "space.private.delete.v1:%s:%s:%s", id, epoch, revision))
+	change := privateChange{fingerprint: hex.EncodeToString(sum[:]), deleting: true}
+	out, applied, err := s.mutatePrivate(ctx, scope, id, epoch, revision, key, change)
+	if err != nil {
+		return nil, err
+	}
+	return &PrivateReceipt{ScheduleID: id, AppliedRevision: applied, DeletedAt: out.DeletedAt}, nil
+}
+
+type privateChange struct {
+	fingerprint string
+	patch       []byte
+	deleting    bool
+}
+
+func (s *Store) mutatePrivate(ctx context.Context, scope PrivateScope, id uuid.UUID, epoch, revision string, key uuid.UUID, change privateChange) (schedule.Schedule, string, error) {
+	var empty schedule.Schedule
+	if !scope.Valid() {
+		return empty, "", schedule.InvalidAt("header", "schedule_scope")
+	}
+	if key == uuid.Nil {
+		return empty, "", schedule.InvalidAt("header", "Idempotency-Key")
+	}
+	if epoch == "" || revision == "" {
+		return empty, "", schedule.InvalidAt("header", "If-Schedule-Revision")
+	}
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return empty, "", err
@@ -263,22 +296,60 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	}
 	r, err := lookupPrivate(ctx, q, scope, key, privateEdit)
 	if err == nil {
-		if r.ScheduleID != id || r.Fingerprint != fingerprint || r.EpochBinding != receiptEpochBinding(epoch) {
+		if r.ScheduleID != id || r.Fingerprint != change.fingerprint || r.EpochBinding != receiptEpochBinding(epoch) ||
+			change.deleting != (current.DeletedAt != nil) {
 			return empty, "", privateConflict()
 		}
 		if current.EditRevision != r.AppliedRevision {
 			return empty, "", privateAlreadyApplied()
+		}
+		if change.deleting {
+			return schedule.Schedule{DeletedAt: current.DeletedAt}, Revision(epoch, id, current.EditRevision), nil
 		}
 		return privateCard(ctx, q, current, epoch)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return empty, "", err
 	}
+	if current.DeletedAt != nil {
+		return empty, "", missing(pgx.ErrNoRows)
+	}
 	if revision != Revision(epoch, id, current.EditRevision) {
 		return empty, "", schedule.Fail(412, "schedule_revision_mismatch", "Schedule revision no longer matches.")
 	}
 	now := s.now()
-	in, err := schedule.Patch(record(current).Input, patch)
+	commit := func(out schedule.Schedule, version int64) (schedule.Schedule, string, error) {
+		if change.deleting || out.Status == "paused" {
+			if err := q.CancelPending(ctx, db.CancelPendingParams{ScheduleID: id, CompletedAt: &now}); err != nil {
+				return empty, "", err
+			}
+		}
+		if err := privateReceipt(ctx, q, scope, id, key, privateEdit, epoch, change.fingerprint, version); errors.Is(err, pgx.ErrNoRows) {
+			return empty, "", privateConflict()
+		} else if err != nil {
+			return empty, "", err
+		}
+		if !change.deleting {
+			if err := summary(ctx, q, &out); err != nil {
+				return empty, "", err
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return empty, "", err
+		}
+		return out, Revision(epoch, id, version), nil
+	}
+	if change.deleting {
+		deleted, err := q.DeletePrivateSchedule(ctx, db.DeletePrivateScheduleParams{
+			ID: id, Binding: &scope.Binding, Workspace: &scope.Workspace, Agent: &scope.Agent, Now: &now,
+		})
+		if err != nil {
+			return empty, "", missing(err)
+		}
+		return commit(schedule.Schedule{DeletedAt: deleted.DeletedAt}, deleted.EditRevision)
+	}
+
+	in, err := schedule.Patch(record(current).Input, change.patch)
 	if err != nil {
 		return empty, "", err
 	}
@@ -313,24 +384,7 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	if err != nil {
 		return empty, "", err
 	}
-	if in.Status == "paused" {
-		if err = q.CancelPending(ctx, db.CancelPendingParams{ScheduleID: id, CompletedAt: new(now)}); err != nil {
-			return empty, "", err
-		}
-	}
-	if err = privateReceipt(ctx, q, scope, id, key, privateEdit, epoch, fingerprint, updated.EditRevision); errors.Is(err, pgx.ErrNoRows) {
-		return empty, "", privateConflict()
-	} else if err != nil {
-		return empty, "", err
-	}
-	out, applied, err := privateCard(ctx, q, updated, epoch)
-	if err != nil {
-		return empty, "", err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return empty, "", err
-	}
-	return out, applied, nil
+	return commit(record(updated), updated.EditRevision)
 }
 
 // CheckRole rejects unsafe runtime identities. It cannot certify disconnected

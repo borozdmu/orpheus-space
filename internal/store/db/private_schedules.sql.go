@@ -84,6 +84,38 @@ func (q *Queries) CreatePrivateSchedule(ctx context.Context, arg CreatePrivateSc
 	return i, err
 }
 
+const deletePrivateSchedule = `-- name: DeletePrivateSchedule :one
+UPDATE schedules SET deleted_at = $1, updated_at = $1, status = 'paused', next_run_at = NULL
+WHERE id = $2 AND private_binding = $3 AND private_workspace = $4 AND private_agent = $5
+  AND deleted_at IS NULL RETURNING edit_revision, deleted_at
+`
+
+type DeletePrivateScheduleParams struct {
+	Now       *time.Time `json:"now"`
+	ID        uuid.UUID  `json:"id"`
+	Binding   *uuid.UUID `json:"binding"`
+	Workspace *string    `json:"workspace"`
+	Agent     *string    `json:"agent"`
+}
+
+type DeletePrivateScheduleRow struct {
+	EditRevision int64      `json:"edit_revision"`
+	DeletedAt    *time.Time `json:"deleted_at"`
+}
+
+func (q *Queries) DeletePrivateSchedule(ctx context.Context, arg DeletePrivateScheduleParams) (DeletePrivateScheduleRow, error) {
+	row := q.db.QueryRow(ctx, deletePrivateSchedule,
+		arg.Now,
+		arg.ID,
+		arg.Binding,
+		arg.Workspace,
+		arg.Agent,
+	)
+	var i DeletePrivateScheduleRow
+	err := row.Scan(&i.EditRevision, &i.DeletedAt)
+	return i, err
+}
+
 const getPrivateInventoryItem = `-- name: GetPrivateInventoryItem :one
 SELECT id, private_binding, name, cron, timezone, status, next_run_at, edit_revision FROM schedules
 WHERE id = $1 AND private_binding = $2 AND private_workspace = $3 AND private_agent = $4 AND deleted_at IS NULL
@@ -146,9 +178,10 @@ func (q *Queries) GetPrivateInventoryRevision(ctx context.Context, arg GetPrivat
 }
 
 const getPrivateReceipt = `-- name: GetPrivateReceipt :one
-SELECT r.operation, r.key, r.binding_id, r.schedule_id, r.fingerprint, r.epoch_binding, r.applied_revision FROM private_schedule_receipts r JOIN schedules s ON s.id = r.schedule_id
+SELECT r.operation, r.key, r.binding_id, r.schedule_id, r.fingerprint, r.epoch_binding, r.applied_revision, s.deleted_at FROM private_schedule_receipts r JOIN schedules s ON s.id = r.schedule_id
 WHERE r.operation = $1 AND r.binding_id = $2 AND r.key = $3
-  AND s.private_binding = r.binding_id AND s.private_workspace = $4 AND s.private_agent = $5 AND s.deleted_at IS NULL
+  AND s.private_binding = r.binding_id AND s.private_workspace = $4 AND s.private_agent = $5
+  AND (s.deleted_at IS NULL OR (r.operation = 'edit' AND r.applied_revision = s.edit_revision))
 `
 
 type GetPrivateReceiptParams struct {
@@ -159,7 +192,18 @@ type GetPrivateReceiptParams struct {
 	Agent     *string   `json:"agent"`
 }
 
-func (q *Queries) GetPrivateReceipt(ctx context.Context, arg GetPrivateReceiptParams) (PrivateScheduleReceipt, error) {
+type GetPrivateReceiptRow struct {
+	Operation       string     `json:"operation"`
+	Key             uuid.UUID  `json:"key"`
+	BindingID       uuid.UUID  `json:"binding_id"`
+	ScheduleID      uuid.UUID  `json:"schedule_id"`
+	Fingerprint     string     `json:"fingerprint"`
+	EpochBinding    string     `json:"epoch_binding"`
+	AppliedRevision int64      `json:"applied_revision"`
+	DeletedAt       *time.Time `json:"deleted_at"`
+}
+
+func (q *Queries) GetPrivateReceipt(ctx context.Context, arg GetPrivateReceiptParams) (GetPrivateReceiptRow, error) {
 	row := q.db.QueryRow(ctx, getPrivateReceipt,
 		arg.Operation,
 		arg.BindingID,
@@ -167,7 +211,7 @@ func (q *Queries) GetPrivateReceipt(ctx context.Context, arg GetPrivateReceiptPa
 		arg.Workspace,
 		arg.Agent,
 	)
-	var i PrivateScheduleReceipt
+	var i GetPrivateReceiptRow
 	err := row.Scan(
 		&i.Operation,
 		&i.Key,
@@ -176,6 +220,7 @@ func (q *Queries) GetPrivateReceipt(ctx context.Context, arg GetPrivateReceiptPa
 		&i.Fingerprint,
 		&i.EpochBinding,
 		&i.AppliedRevision,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -450,7 +495,7 @@ func (q *Queries) ListPrivateSchedules(ctx context.Context, arg ListPrivateSched
 
 const lockPrivateSchedule = `-- name: LockPrivateSchedule :one
 SELECT id, sequence, name, prompt, cron, timezone, status, model, session_mode, owner_email, created_at, updated_at, next_run_at, cron_started_at, deleted_at, reusable_session_id, reusable_fingerprint, profile, template, services, edit_revision, owner_revision, private_workspace, private_agent, private_binding FROM schedules WHERE id = $1 AND private_binding = $2 AND private_workspace = $3 AND private_agent = $4
-  AND deleted_at IS NULL FOR UPDATE
+  FOR UPDATE
 `
 
 type LockPrivateScheduleParams struct {
@@ -460,6 +505,7 @@ type LockPrivateScheduleParams struct {
 	Agent     *string    `json:"agent"`
 }
 
+// The writer needs the final revision for a deletion replay. Reads still exclude deleted rows.
 func (q *Queries) LockPrivateSchedule(ctx context.Context, arg LockPrivateScheduleParams) (Schedule, error) {
 	row := q.db.QueryRow(ctx, lockPrivateSchedule,
 		arg.ID,

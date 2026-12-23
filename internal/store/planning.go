@@ -163,7 +163,7 @@ func (s *Store) Accept(ctx context.Context, occ db.ScheduleOccurrence, sid, rid 
 
 // MarkAttempt checks activation and the exact prepared revision while holding the
 // schedule lock. Once this transaction commits the outbound attempt is admitted;
-// a later pause or edit does not recall it or any already accepted Core run.
+// a later pause, edit or deletion does not recall it or any accepted Core run.
 func (s *Store) MarkAttempt(ctx context.Context, occ db.ScheduleOccurrence, now time.Time) (db.ScheduleOccurrence, error) {
 	q := db.New(s.Pool)
 	if occ.PrivateRevision == nil {

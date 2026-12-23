@@ -340,14 +340,18 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	call := func(method, suffix, body, key, revision, ws, ak, bind string) (int, []byte, string, error) {
 		return callWith(gateway, method, suffix, body, key, revision, ws, ak, bind)
 	}
-	assert := func(method, suffix, body, key, revision, ws, ak, bind string, status int) ([]byte, string) {
-		t.Helper()
-		code, out, rev, err := call(method, suffix, body, key, revision, ws, ak, bind)
-		if err != nil || code != status {
-			t.Fatalf("%s %s got %d: %s (%v); want %d", method, suffix, code, out, err, status)
+	type privateAssertion func(method, suffix, body, key, revision, ws, ak, bind string, status int) ([]byte, string)
+	assertFor := func(t *testing.T) privateAssertion {
+		return func(method, suffix, body, key, revision, ws, ak, bind string, status int) ([]byte, string) {
+			t.Helper()
+			code, out, rev, err := call(method, suffix, body, key, revision, ws, ak, bind)
+			if err != nil || code != status {
+				t.Fatalf("%s %s got %d: %s (%v); want %d", method, suffix, code, out, err, status)
+			}
+			return out, rev
 		}
-		return out, rev
 	}
+	assert := assertFor(t)
 	plain := httptest.NewRecorder()
 	private.ServeHTTP(plain, httptest.NewRequest(http.MethodPost, privatePath, strings.NewReader("broken")))
 	if plain.Code != 401 {
@@ -497,6 +501,7 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	if codes[1] == 200 {
 		winner = 1
 	}
+	winnerKey := uuid.MustParse(keys[winner])
 	body, editRev := assert("GET", path, "", "", "", workspace, agent, binding, 200)
 	if current := readTask(t, body); current.Prompt != prompt || current.Name != "edited" || current.Model == nil || *current.Model != editedModel || current.Profile != row.Profile {
 		t.Fatal("edit lost text")
@@ -749,6 +754,113 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 
 	otherScope := store.PrivateScope{Workspace: "workspace:b", Agent: agent, Binding: uuid.MustParse(otherBinding)}
 	testUncertainPrivateDispatch(t, storage, wrk, other, otherScope, otherRev, epoch, at)
+	// A later edit and a worker dispatch cannot release an older edit key.
+	var storedKey uuid.UUID
+	if err := apiDB.QueryRow(t.Context(), "SELECT key FROM private_schedule_receipts WHERE schedule_id=$1 AND operation='edit' AND applied_revision=1", row.ID).Scan(&storedKey); err != nil || storedKey != winnerKey {
+		t.Fatal("original edit receipt missing after dispatch", err)
+	}
+	assert("DELETE", path, "", storedKey.String(), activeRev, workspace, agent, binding, 409)
+	t.Run("conditional delete", func(t *testing.T) {
+		assert := assertFor(t)
+		binding, createKey, editKey := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		scope := store.PrivateScope{Workspace: workspace, Agent: agent, Binding: uuid.MustParse(binding)}
+		primary := create("Private deletion fixture")
+		raw, beforeEdit := assert("POST", "", primary, createKey, "", workspace, agent, binding, 201)
+		row := readTask(t, raw)
+		path := "/" + row.ID.String()
+		_, edited := assert("PATCH", path, `{"prompt":"New briefing","cron":"* * * * *","timezone":"Europe/Moscow"}`, editKey, beforeEdit, workspace, agent, binding, 200)
+		_, current := assert("PATCH", path, `{"status":"active"}`, uuid.NewString(), edited, workspace, agent, binding, 200)
+		due := at.Add(time.Minute + 123456*time.Microsecond)
+		clock.Store(&due)
+		t.Cleanup(func() { clock.Store(&at) })
+		if err := wrk.Plan(t.Context(), row.ID, due); err != nil {
+			t.Fatal(err)
+		}
+		var occurrenceID uuid.UUID
+		if err := apiDB.QueryRow(t.Context(), "SELECT id FROM schedule_occurrences WHERE schedule_id=$1 AND state='pending'", row.ID).Scan(&occurrenceID); err != nil {
+			t.Fatal(err)
+		}
+		occPath := path + "/occurrences/" + occurrenceID.String()
+		deleteKey := uuid.NewString()
+		assert("DELETE", path, "", "", current, workspace, agent, binding, 422)
+		assert("DELETE", path, "", deleteKey, "", workspace, agent, binding, 422)
+		assert("DELETE", path, "{}", deleteKey, current, workspace, agent, binding, 422)
+		assert("DELETE", path+"?force=true", "", deleteKey, current, workspace, agent, binding, 422)
+		assert("DELETE", path, "", deleteKey, current, "workspace:b", agent, binding, 403)
+		assert("DELETE", path, "", deleteKey, current, workspace, thirdAgent, binding, 404)
+		assert("DELETE", path, "", deleteKey, current, workspace, agent, thirdBinding, 404)
+		assert("DELETE", "/"+legacyTask.ID.String(), "", deleteKey, current, workspace, agent, binding, 404)
+		prior, _ := assert("GET", path+"/edit-receipt", "", editKey, "", workspace, agent, binding, 200)
+		if !bytes.Contains(prior, []byte(edited)) || bytes.Contains(prior, []byte("deleted_at")) {
+			t.Fatal("wrong prior edit receipt", string(prior))
+		}
+		assert("DELETE", path, "", editKey, beforeEdit, workspace, agent, binding, 409)
+		assert("DELETE", path, "", editKey, current, workspace, agent, binding, 409)
+		assert("DELETE", path, "", deleteKey, beforeEdit, workspace, agent, binding, 412)
+		if code, _, _, err := callWith(reader, "DELETE", path, "", deleteKey, current, workspace, agent, binding); err != nil || code != 403 {
+			t.Fatal("receipt reader reached the private writer", code, err)
+		}
+		// Force the last write to fail. The schedule and its pending occurrence
+		// must survive together if the receipt cannot be recorded.
+		if _, err := admin.Exec(t.Context(), "REVOKE INSERT ON private_schedule_receipts FROM space_private_api"); err != nil {
+			t.Fatal(err)
+		}
+		assert("DELETE", path, "", uuid.NewString(), current, workspace, agent, binding, 503)
+		if _, err := admin.Exec(t.Context(), "GRANT INSERT ON private_schedule_receipts TO space_private_api"); err != nil {
+			t.Fatal(err)
+		}
+		afterFailure, unchanged := assert("GET", path, "", "", "", workspace, agent, binding, 200)
+		pending, _ := assert("GET", occPath, "", "", "", workspace, agent, binding, 200)
+		if unchanged != current || readTask(t, afterFailure).NextRunAt == nil || !bytes.Contains(pending, []byte(`"state":"pending"`)) {
+			t.Fatal("receipt failure committed a partial deletion")
+		}
+		deleted, final := assert("DELETE", path, "", deleteKey, current, workspace, agent, binding, 200)
+		var receipt map[string]string
+		if err := json.Unmarshal(deleted, &receipt); err != nil || len(receipt) != 4 || receipt["status"] != "applied" ||
+			receipt["schedule_id"] != row.ID.String() || receipt["applied_revision"] != final || len(final) != 43 || final == current ||
+			receipt["deleted_at"] != due.Format(time.RFC3339Nano) {
+			t.Fatal("invalid deletion receipt", string(deleted), err)
+		}
+		clock.Store(new(at.Add(time.Hour)))
+		replayedDelete, replayRev := assert("DELETE", path, "", deleteKey, current, workspace, agent, binding, 200)
+		proof, _ := assert("GET", path+"/edit-receipt", "", deleteKey, "", workspace, agent, binding, 200)
+		if !bytes.Equal(deleted, replayedDelete) || !bytes.Equal(deleted, proof) || replayRev != final {
+			t.Fatal("deletion proof changed after a lost response")
+		}
+		assert("DELETE", path, "", deleteKey, final, workspace, agent, binding, 409)
+		assert("DELETE", path, "", uuid.NewString(), final, workspace, agent, binding, 404)
+		assert("PATCH", path, `{"status":"paused"}`, deleteKey, current, workspace, agent, binding, 409)
+		assert("PATCH", path, `{"status":"active"}`, uuid.NewString(), final, workspace, agent, binding, 404)
+		assert("POST", "", primary, createKey, "", workspace, agent, binding, 409)
+		assert("POST", "", primary, uuid.NewString(), "", workspace, agent, binding, 409)
+		for _, suffix := range []string{path, path + "/metadata", path + "/occurrences", occPath, occPath + "/result"} {
+			assert("GET", suffix, "", "", "", workspace, agent, binding, 404)
+		}
+		for _, suffix := range []string{path, occPath} {
+			if code, _, _, err := callWith(reader, "GET", suffix, "", "", "", workspace, agent, binding); err != nil || code != 404 {
+				t.Fatal("receipt reader saw deleted content", code, err)
+			}
+		}
+		for _, check := range []struct{ suffix, key, agent, binding string }{
+			{"/create-receipt", createKey, agent, binding},
+			{path + "/edit-receipt", editKey, agent, binding},
+			{path + "/edit-receipt", deleteKey, thirdAgent, binding},
+			{path + "/edit-receipt", deleteKey, agent, thirdBinding},
+			{thirdPath + "/edit-receipt", deleteKey, agent, binding},
+		} {
+			unknown, _ := assert("GET", check.suffix, "", check.key, "", workspace, check.agent, check.binding, 200)
+			if strings.TrimSpace(string(unknown)) != `{"status":"unknown","schedule_id":null,"applied_revision":null}` {
+				t.Fatal("unexpected proof of deleted content", string(unknown))
+			}
+		}
+		if got, err := storage.LookupPrivateReceipt(t.Context(), scope, row.ID, uuid.MustParse(deleteKey), uuid.NewString()); err != nil || got != nil {
+			t.Fatal("deletion receipt crossed epochs", got, err)
+		}
+		var persisted string
+		if err := apiDB.QueryRow(t.Context(), "SELECT state FROM schedule_occurrences WHERE id=$1 AND schedule_id=$2", occurrenceID, row.ID).Scan(&persisted); err != nil || persisted != "cancelled" {
+			t.Fatal("deletion did not retain and cancel pending work", persisted, err)
+		}
+	})
 	migrationDB := stdlib.OpenDBFromPool(admin)
 	defer func() { _ = migrationDB.Close() }()
 	provider, err := migrate.Provider(migrationDB, "../../migrations")
@@ -779,6 +891,110 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	}
 	if legacyRow, err := legacy.Get(t.Context(), legacyTask.ID); err != nil || legacyRow.Prompt != "public" {
 		t.Fatal("migration changed public schedule", legacyRow, err)
+	}
+}
+
+func TestPrivateDeleteStopsDispatch(t *testing.T) {
+	admin := testutil.Database(t)
+	now := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+	epoch := uuid.NewString()
+	api := &store.Store{Pool: privateRole(t, admin, "space_private_api", map[string]string{
+		"schedules": "SELECT, INSERT, UPDATE", "schedule_occurrences": "SELECT, UPDATE", "private_schedule_receipts": "SELECT, INSERT",
+	}), Catalog: testutil.Catalog{}, DefaultProfile: "default", DefaultTemplate: "sandbox", PrivateExecution: true, Now: func() time.Time { return now }}
+	scheduler := &store.Store{Pool: privateRole(t, admin, "space_private_worker", map[string]string{
+		"schedules": "SELECT, UPDATE", "schedule_occurrences": "SELECT, INSERT, UPDATE",
+	}), PrivateExecution: true, PrivateEpoch: epoch}
+	scope := store.PrivateScope{Workspace: "workspace:fixture", Agent: "agent:fixture.gen1", Binding: uuid.New()}
+	input := schedule.Input{Name: "Fixture", Prompt: "Test dispatch", Cron: "* * * * *", Timezone: "UTC", Status: "paused",
+		SessionMode: "new", OwnerEmail: new("owner@example.com"), Model: new("fixture/model"), Services: []string{"a"}}
+	ctx := t.Context()
+	task, revision, err := api.CreatePrivate(ctx, scope, input, uuid.New(), epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, active, err := api.UpdatePrivate(ctx, scope, task.ID, []byte(`{"status":"active"}`), epoch, revision, uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := func() uuid.UUID {
+		t.Helper()
+		if err := scheduler.Plan(ctx, task.ID, now); err != nil {
+			t.Fatal(err)
+		}
+		var id uuid.UUID
+		if err := api.Pool.QueryRow(ctx, "SELECT id FROM schedule_occurrences WHERE schedule_id=$1 AND state='pending'", task.ID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	now = now.Add(time.Minute)
+	first := plan()
+	testPrivateDispatch(t, scheduler, task.ID, first, scope.Binding.String(), active, epoch, now, input.Prompt, *input.Model)
+	accepted, err := api.PrivateOccurrence(ctx, scope, task.ID, first)
+	if err != nil || accepted.SessionID == nil || accepted.RunID == nil {
+		t.Fatal("missing identifiers for accepted run", err)
+	}
+	finished := now.Add(10 * time.Second)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected dispatch: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(coreapi.Run{ID: *accepted.RunID, SessionID: *accepted.SessionID, Status: "completed", FinishedAt: &finished})
+	}))
+	defer fake.Close()
+	client, err := core.New(fake.URL, "local-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := worker.Worker{Store: scheduler, Core: client, PrivateCore: client, Now: api.Now, Build: worker.Builder(config.Config{RevisionEpoch: epoch})}
+	now = now.Add(30 * time.Second)
+	if err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	second := plan()
+	prepared, err := scheduler.Prepare(ctx, task.ID, second, now, w.Build)
+	if err != nil || prepared.State != "dispatching" || prepared.PrivateRevision == nil || *prepared.PrivateRevision != active {
+		t.Fatal("expected prepared request", err)
+	}
+	// A duplicate arriving while the first delete commits must observe the same proof.
+	key := uuid.New()
+	var wg sync.WaitGroup
+	var proofs [2]*store.PrivateReceipt
+	var errs [2]error
+	for i := range proofs {
+		wg.Go(func() { proofs[i], errs[i] = api.DeletePrivate(ctx, scope, task.ID, epoch, active, key) })
+	}
+	wg.Wait()
+	for i, proof := range proofs {
+		if errs[i] != nil || proof == nil || proof.DeletedAt == nil || !proof.DeletedAt.Equal(now) || proof.AppliedRevision != store.Revision(epoch, task.ID, 2) {
+			t.Fatal("concurrent delete", proof, errs[i])
+		}
+	}
+	now = now.Add(time.Hour)
+	if err := scheduler.Plan(ctx, task.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var kept bool
+	err = api.Pool.QueryRow(ctx, `SELECT status='paused' AND deleted_at IS NOT NULL AND next_run_at IS NULL AND edit_revision=2
+		AND private_workspace=$2 AND private_agent=$3 AND private_binding=$4 AND owner_email=$5 AND model=$6
+		AND profile='default' AND template='sandbox' AND session_mode='new' AND services=$7 AND prompt=$8
+		FROM schedules WHERE id=$1`, task.ID, scope.Workspace, scope.Agent, scope.Binding, input.OwnerEmail, input.Model, input.Services, input.Prompt).Scan(&kept)
+	if err != nil || !kept {
+		t.Fatal("deletion changed execution binding or retained next run", err)
+	}
+	err = api.Pool.QueryRow(ctx, `SELECT count(*)=2
+		AND count(*) FILTER (WHERE id=$2 AND state='accepted' AND run_status='completed')=1
+		AND count(*) FILTER (WHERE id=$3 AND state='failed' AND error_code='private_revision_changed' AND attempts=0)=1
+		FROM schedule_occurrences WHERE schedule_id=$1`, task.ID, first, second).Scan(&kept)
+	if err != nil || !kept {
+		t.Fatal("history lost or prepared request admitted after deletion", err)
 	}
 }
 
