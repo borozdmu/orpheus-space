@@ -303,7 +303,12 @@ components:
         prompt: {type: string, minLength: 1}
         cron: {type: string}
         timezone: {type: string}
-        owner_email: {type: string, format: email}
+        owner_email:
+          description: Immutable owner supplied by the authenticated gateway. A Provider owner carries the pinned workspace UUID and a positive signed 64-bit principal ID. Existing email owners keep their original identity.
+          oneOf:
+            - {type: string, format: email}
+            - type: string
+              pattern: '^provider:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]{0,18}$'
         status: {const: paused}
         session_mode: {const: new}
         model: {type: [string, 'null'], minLength: 1}

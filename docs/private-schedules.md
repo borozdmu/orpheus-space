@@ -1,5 +1,18 @@
 # Private schedules (opt-in, gateway only)
 
+The private gateway can write a verified Provider owner into the existing
+`owner_email` field as `provider:<workspace UUID>:<principal ID>`. The
+workspace must match the authenticated gateway scope. The principal is a
+positive signed 64-bit integer in canonical decimal form. The gateway gets
+both values from the same authorized run. A client cannot select either.
+Receipts cover the complete value. Edits preserve it. Previously stored
+email owners retain their identity and execution settings.
+
+The private worker passes this identity to its local dispatch service only.
+It omits it from message text and metadata. Provider-owned jobs obtain fresh
+authorization from the dispatcher for each occurrence. They cannot inherit
+an email owner's execution scope, hooks or hook credentials.
+
 ## Separate receipt reader
 
 The optional reader peer is enabled only by setting
