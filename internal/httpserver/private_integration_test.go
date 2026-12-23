@@ -287,7 +287,8 @@ func TestPrivateGatewayRollout(t *testing.T) {
 	readerPin := sha256.Sum256(readerCert.RawSubjectPublicKeyInfo)
 	otherPin := sha256.Sum256(otherCert.RawSubjectPublicKeyInfo)
 	pin := sha256.Sum256(gatewayCert.RawSubjectPublicKeyInfo)
-	tlsServer, err := PrivateTLSWithReaders(serverKey, `{"`+hex.EncodeToString(pin[:])+`":"workspace:a","`+hex.EncodeToString(otherPin[:])+`":"workspace:b"}`, `{"`+hex.EncodeToString(readerPin[:])+`":"workspace:a"}`)
+	workspace := uuid.NewString()
+	tlsServer, err := PrivateTLSWithReaders(serverKey, `{"`+hex.EncodeToString(pin[:])+`":"`+workspace+`","`+hex.EncodeToString(otherPin[:])+`":"workspace:b"}`, `{"`+hex.EncodeToString(readerPin[:])+`":"`+workspace+`"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +318,7 @@ func TestPrivateGatewayRollout(t *testing.T) {
 		}
 	}
 	binding, createKey := uuid.NewString(), uuid.NewString()
-	workspace, agent := "workspace:a", "agent:a.gen3"
+	agent := "agent:a.gen3"
 	callWith := func(gateway *http.Client, method, suffix, body, key, revision, ws, ak, bind string) (int, []byte, string, error) {
 		req, err := http.NewRequestWithContext(t.Context(), method, server.URL+privatePath+suffix, strings.NewReader(body))
 		if err != nil {
@@ -710,6 +711,29 @@ ORDER BY next_run_at,id LIMIT 100`, at)
 	if err != nil || len(page.Items) != 1 || page.Items[0].ID != legacyTask.ID || page.NextCursor != nil {
 		t.Fatal("legacy cursor did not traverse unaffected records", page, err)
 	}
+
+	t.Run("private Provider owner", func(t *testing.T) {
+		owner := "provider:" + workspace + ":27"
+		bind, key := uuid.NewString(), uuid.NewString()
+		payload := strings.Replace(create("private prompt"), "Owner@example.com", owner, 1)
+		assert("POST", "", strings.Replace(payload, workspace, uuid.NewString(), 1), key, "", workspace, agent, bind, 422)
+		body, revision := assert("POST", "", payload, key, "", workspace, agent, bind, 201)
+		created := readTask(t, body)
+		if created.OwnerEmail == nil || *created.OwnerEmail != owner {
+			t.Fatal("creator identity changed")
+		}
+		assert("POST", "/create-receipt", payload, key, "", workspace, agent, bind, 200)
+		replayed, _ := assert("POST", "", payload, key, "", workspace, agent, bind, 201)
+		if readTask(t, replayed).ID != created.ID {
+			t.Fatal("replayed private create produced a duplicate")
+		}
+		path := "/" + created.ID.String()
+		assert("PATCH", path, `{"owner_email":"new@example.com"}`, uuid.NewString(), revision, workspace, agent, bind, 422)
+		edited, _ := assert("PATCH", path, `{"name":"new schedule name"}`, uuid.NewString(), revision, workspace, agent, bind, 200)
+		if got := readTask(t, edited); got.OwnerEmail == nil || *got.OwnerEmail != owner {
+			t.Fatal("a private edit changed the creator")
+		}
+	})
 
 	var legacyLogin, schema string
 	if err := legacyDB.QueryRow(t.Context(), "SELECT current_user::text, current_schema()").Scan(&legacyLogin, &schema); err != nil {

@@ -15,6 +15,37 @@ func validInput() Input {
 	in.Timezone = "Europe/Moscow"
 	return in
 }
+
+func TestPrivateProviderOwner(t *testing.T) {
+	const workspace = "52961d78-cae7-4af3-b76c-8e44dc17815c"
+	const prefix = "provider:" + workspace + ":"
+	now := time.Now()
+	input := validInput()
+	for _, owner := range []string{prefix + "1", prefix + "9223372036854775807"} {
+		input.OwnerEmail = &owner
+		got, err := NormalizePrivate(input, now, workspace)
+		if err != nil || got.OwnerEmail == nil || *got.OwnerEmail != owner {
+			t.Fatal("lost private owner", err)
+		}
+		if _, err := Normalize(input, now); err == nil {
+			t.Fatal("public API accepted private owner")
+		}
+		if _, err := NormalizePrivate(input, now, "17ab38fb-aec6-484e-bcbf-b287e022b507"); err == nil {
+			t.Fatal("accepted owner of a different workspace")
+		}
+	}
+	for _, id := range []string{"", "0", "01", " 1", "1\n", "+1", "-1", "1:2", "9223372036854775808"} {
+		input.OwnerEmail = new(prefix + id)
+		if _, err := NormalizePrivate(input, now, workspace); err == nil {
+			t.Fatalf("accepted malformed principal %q", id)
+		}
+	}
+	input.OwnerEmail = new(" Existing@Example.test ")
+	got, err := NormalizePrivate(input, now, "workspace:a")
+	if err != nil || got.OwnerEmail == nil || *got.OwnerEmail != "existing@example.test" {
+		t.Fatal("legacy email rejected or changed", err)
+	}
+}
 func instant(value string) time.Time {
 	t, err := time.Parse(time.RFC3339, value)
 	if err != nil {

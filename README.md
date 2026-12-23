@@ -65,8 +65,9 @@ and pin a release tag of the root module.
 | `GET /api/v1/auth/session` | Public browser access state |
 
 All users with access can read all public schedules and their history/results.
-The optional [private gateway API](docs/private-schedules.md) is not part of
-this public API or portal. SAML
+The [private gateway API](docs/private-schedules.md) accepts immutable
+workspace-scoped Provider principals. Public schedules and portal logins
+continue to use email addresses. SAML
 administrators listed in `[access].admin_emails` can manage any schedule; other
 SAML users can create only for themselves and change only schedules whose
 `owner_email` matches their session email. This includes pause/resume, delete

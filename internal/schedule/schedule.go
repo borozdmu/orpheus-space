@@ -6,6 +6,7 @@ import (
 	"net/mail"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -73,6 +74,29 @@ func InvalidAt(path ...string) *Error {
 func Defaults() Input { return Input{Status: "active", SessionMode: "new", Services: []string{}} }
 
 func Normalize(in Input, now time.Time) (Input, error) {
+	return normalize(in, now, "")
+}
+
+// NormalizePrivate accepts a Provider identity only for the workspace
+// authenticated by the private gateway. Public login and filters use Email.
+func NormalizePrivate(in Input, now time.Time, workspace string) (Input, error) {
+	if in.OwnerEmail == nil || workspace == "" {
+		return in, Invalid("owner_email")
+	}
+	return normalize(in, now, workspace)
+}
+
+func ValidProviderOwner(owner, workspace string) bool {
+	id, err := uuid.Parse(workspace)
+	if err != nil || id == uuid.Nil || id.String() != workspace {
+		return false
+	}
+	raw, found := strings.CutPrefix(owner, "provider:"+workspace+":")
+	user, err := strconv.ParseInt(raw, 10, 64)
+	return found && err == nil && user > 0 && strconv.FormatInt(user, 10) == raw
+}
+
+func normalize(in Input, now time.Time, workspace string) (Input, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	in.Cron = strings.Join(strings.Fields(in.Cron), " ")
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > 200 {
@@ -94,7 +118,7 @@ func Normalize(in Input, now time.Time) (Input, error) {
 		}
 		in.Model = &value
 	}
-	if in.OwnerEmail != nil {
+	if in.OwnerEmail != nil && !ValidProviderOwner(*in.OwnerEmail, workspace) {
 		value, err := Email(*in.OwnerEmail)
 		if err != nil {
 			return in, err

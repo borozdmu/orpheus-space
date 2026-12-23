@@ -95,7 +95,7 @@ func (s *Store) LookupPrivateReceipt(ctx context.Context, scope PrivateScope, id
 // VerifyPrivateCreateReceipt compares the submitted normalized input with the
 // immutable create receipt. Unknown and mismatch never authorize a retry.
 func (s *Store) VerifyPrivateCreateReceipt(ctx context.Context, scope PrivateScope, key uuid.UUID, epoch string, in schedule.Input) (*PrivateReceipt, error) {
-	_, fingerprint, err := s.privateCreateInput(in, s.now())
+	_, fingerprint, err := s.privateCreateInput(in, s.now(), scope.Workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -139,11 +139,11 @@ func privateCard(ctx context.Context, q *db.Queries, r db.Schedule, epoch string
 	return card, Revision(epoch, r.ID, r.EditRevision), nil
 }
 
-func (s *Store) privateCreateInput(in schedule.Input, now time.Time) (schedule.Input, string, error) {
+func (s *Store) privateCreateInput(in schedule.Input, now time.Time, workspace string) (schedule.Input, string, error) {
 	if !privateInputOK(in) {
 		return in, "", schedule.Invalid("body")
 	}
-	in, err := schedule.Normalize(in, now)
+	in, err := schedule.NormalizePrivate(in, now, workspace)
 	if err != nil {
 		return in, "", err
 	}
@@ -167,7 +167,7 @@ func (s *Store) privateCreateInput(in schedule.Input, now time.Time) (schedule.I
 func (s *Store) CreatePrivate(ctx context.Context, scope PrivateScope, in schedule.Input, key uuid.UUID, epoch string) (schedule.Schedule, string, error) {
 	var empty schedule.Schedule
 	now := s.now()
-	in, fingerprint, err := s.privateCreateInput(in, now)
+	in, fingerprint, err := s.privateCreateInput(in, now, scope.Workspace)
 	if err != nil {
 		return empty, "", err
 	}
@@ -282,7 +282,7 @@ func (s *Store) UpdatePrivate(ctx context.Context, scope PrivateScope, id uuid.U
 	if err != nil {
 		return empty, "", err
 	}
-	in, err = schedule.Normalize(in, now)
+	in, err = schedule.NormalizePrivate(in, now, scope.Workspace)
 	if err != nil {
 		return empty, "", err
 	}

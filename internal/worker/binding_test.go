@@ -2,6 +2,7 @@ package worker
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,44 @@ func bindingFixture() (config.Config, db.Schedule, db.ScheduleOccurrence) {
 	row := db.Schedule{ID: uuid.New(), Timezone: "UTC", OwnerEmail: new("alice@example.test"), Profile: "reports", Template: "native", Services: []string{"report-delivery", "data"}, SessionMode: "reuse"}
 	occ := db.ScheduleOccurrence{ID: uuid.New(), ScheduledAt: time.Now()}
 	return cfg, row, occ
+}
+
+func TestPrivateProviderOwnerHasNoLegacyCredentials(t *testing.T) {
+	cfg, row, occ := bindingFixture()
+	workspace := uuid.NewString()
+	owner := "provider:" + workspace + ":32"
+	row.OwnerEmail = &owner
+	row.SessionMode = "new"
+	if _, err := Builder(cfg)(row, occ, nil, time.Now()); err == nil {
+		t.Fatal("public schedule accepted private principal")
+	}
+	cfg.RevisionEpoch = "test-epoch"
+	row.PrivateWorkspace = &workspace
+	row.PrivateAgent = new(uuid.NewString())
+	row.PrivateBinding = new(uuid.New())
+	snapshot, err := Builder(cfg)(row, occ, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Env      map[string]string `json:"env"`
+		Messages json.RawMessage   `json:"messages"`
+	}
+	if err := json.Unmarshal(snapshot.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body.Env["ORPHEUS_SPACE_CONTEXT"], owner) || strings.Contains(string(body.Messages), owner) {
+		t.Fatal("private creator not confined to dispatch context")
+	}
+	for _, legacy := range []string{"access_context", "delivery-secret", "Report instructions"} {
+		if strings.Contains(string(snapshot.Body), legacy) {
+			t.Fatalf("private request inherited %s", legacy)
+		}
+	}
+	row.PrivateWorkspace = new(uuid.NewString())
+	if _, err := Builder(cfg)(row, occ, nil, time.Now()); err == nil {
+		t.Fatal("mismatched workspace")
+	}
 }
 
 func TestBoundSnapshotAuthorityAndHookIsolation(t *testing.T) {
