@@ -139,6 +139,7 @@ func PrivateHandlerWithReader(storage, reader *store.Store, epoch string, peers 
 	mux.HandleFunc("GET "+privatePath+"/{id}", p.route(p.read, false))
 	mux.HandleFunc("GET "+privatePath+"/{id}/metadata", p.route(p.metadata, false))
 	mux.HandleFunc("PATCH "+privatePath+"/{id}", p.route(p.edit, true))
+	mux.HandleFunc("DELETE "+privatePath+"/{id}", p.route(p.edit, true))
 	mux.HandleFunc("GET "+privatePath+"/{id}/edit-receipt", p.route(p.receipt, true))
 	mux.HandleFunc("GET "+privatePath+"/{id}/occurrences", p.route(p.history, false))
 	mux.HandleFunc("GET "+privatePath+"/{id}/occurrences/{occurrence}", p.route(p.occurrence, false))
@@ -301,6 +302,20 @@ func (p privateHTTP) edit(w http.ResponseWriter, r *http.Request, a privateReque
 	if len(revision) != 43 {
 		return schedule.InvalidAt("header", "If-Schedule-Revision")
 	}
+	if r.Method == http.MethodDelete {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			return schedule.InvalidAt("query", "delete")
+		}
+		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			return schedule.Invalid("body")
+		}
+		receipt, err := p.store.DeletePrivate(r.Context(), a.scope, a.id, p.epoch, revision, a.key)
+		if err != nil {
+			return err
+		}
+		w.Header().Set("Schedule-Revision", receipt.AppliedRevision)
+		return replyReceipt(w, receipt)
+	}
 	body, err := privateBody(w, r)
 	if err != nil {
 		return err
@@ -353,11 +368,15 @@ func replyReceipt(w http.ResponseWriter, out *store.PrivateReceipt) error {
 		Status          string     `json:"status"`
 		ScheduleID      *uuid.UUID `json:"schedule_id"`
 		AppliedRevision *string    `json:"applied_revision"`
+		DeletedAt       *time.Time `json:"deleted_at,omitempty"`
 	}{Status: "unknown"}
 	if out != nil {
 		result.Status = "applied"
 		result.ScheduleID = &out.ScheduleID
 		result.AppliedRevision = &out.AppliedRevision
+		if out.DeletedAt != nil {
+			result.DeletedAt = new(out.DeletedAt.UTC())
+		}
 	}
 	privateJSON(w, http.StatusOK, result)
 	return nil

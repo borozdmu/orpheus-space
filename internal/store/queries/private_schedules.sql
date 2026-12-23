@@ -12,13 +12,19 @@ SELECT * FROM schedules WHERE id = @id AND private_binding = @binding AND privat
   AND deleted_at IS NULL;
 
 -- name: LockPrivateSchedule :one
+-- The writer needs the final revision for a deletion replay. Reads still exclude deleted rows.
 SELECT * FROM schedules WHERE id = @id AND private_binding = @binding AND private_workspace = @workspace AND private_agent = @agent
-  AND deleted_at IS NULL FOR UPDATE;
+  FOR UPDATE;
 
 -- name: WritePrivateSchedule :one
 UPDATE schedules SET name = @name, prompt = @prompt, cron = @cron, timezone = @timezone, status = @status, model = @model,
                      updated_at = @updated_at, next_run_at = @next_run_at, cron_started_at = @cron_started_at
 WHERE id = @id AND private_binding IS NOT NULL AND deleted_at IS NULL RETURNING *;
+
+-- name: DeletePrivateSchedule :one
+UPDATE schedules SET deleted_at = @now, updated_at = @now, status = 'paused', next_run_at = NULL
+WHERE id = @id AND private_binding = @binding AND private_workspace = @workspace AND private_agent = @agent
+  AND deleted_at IS NULL RETURNING edit_revision, deleted_at;
 
 -- name: InsertPrivateReceipt :one
 INSERT INTO private_schedule_receipts (operation, binding_id, key, schedule_id, fingerprint, epoch_binding, applied_revision)
@@ -26,9 +32,10 @@ VALUES (@operation, @binding_id, @key, @schedule_id, @fingerprint, @epoch_bindin
 ON CONFLICT DO NOTHING RETURNING key;
 
 -- name: GetPrivateReceipt :one
-SELECT r.* FROM private_schedule_receipts r JOIN schedules s ON s.id = r.schedule_id
+SELECT r.*, s.deleted_at FROM private_schedule_receipts r JOIN schedules s ON s.id = r.schedule_id
 WHERE r.operation = @operation AND r.binding_id = @binding_id AND r.key = @key
-  AND s.private_binding = r.binding_id AND s.private_workspace = @workspace AND s.private_agent = @agent AND s.deleted_at IS NULL;
+  AND s.private_binding = r.binding_id AND s.private_workspace = @workspace AND s.private_agent = @agent
+  AND (s.deleted_at IS NULL OR (r.operation = 'edit' AND r.applied_revision = s.edit_revision));
 
 -- name: InsertPrivateOccurrence :one
 INSERT INTO schedule_occurrences(id,sequence,schedule_id,scheduled_at,state,created_at,updated_at,completed_at,request_key,error_code) OVERRIDING SYSTEM VALUE

@@ -64,11 +64,7 @@ paths:
       operationId: editPrivateSchedule
       parameters:
         - $ref: '#/components/parameters/Key'
-        - name: If-Schedule-Revision
-          in: header
-          required: true
-          schema:
-            $ref: '#/components/schemas/Revision'
+        - $ref: '#/components/parameters/ExpectedRevision'
       requestBody:
         required: true
         content:
@@ -78,6 +74,35 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/Schedule'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deletePrivateSchedule
+      description: |
+        Soft delete the exact registration without a body or query parameters.
+        Shares edit keys with PATCH. An identical replay returns the same
+        receipt. Recover an uncertain response through GET /{id}/edit-receipt.
+      parameters:
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/ExpectedRevision'
+      responses:
+        '200':
+          description: The committed deletion revision and its receipt, without the card.
+          headers:
+            Schedule-Revision:
+              required: true
+              schema:
+                $ref: '#/components/schemas/Revision'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionReceipt'
+        '404':
+          description: No current schedule in this scope and no matching deletion key.
+        '409':
+          description: Operation key already used for a different intent.
+        '412':
+          description: The current schedule revision differs from the expected revision.
         default:
           $ref: '#/components/responses/Error'
   /internal/v1/private-schedules/{id}/metadata:
@@ -132,10 +157,16 @@ paths:
       - $ref: '#/components/parameters/Key'
     get:
       operationId: getPrivateEditReceipt
-      description: Unknown is not failure proof or permission to reissue.
+      description: After deletion only its exact receipt remains available. Unknown is not failure proof or permission to reissue.
       responses:
         '200':
-          $ref: '#/components/responses/Receipt'
+          description: Edit or deletion receipt, or unknown.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Receipt'
+                  - $ref: '#/components/schemas/DeletionReceipt'
         default:
           $ref: '#/components/responses/Error'
   /internal/v1/private-schedules/{id}/occurrences:
@@ -230,6 +261,12 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/UUID'
+    ExpectedRevision:
+      name: If-Schedule-Revision
+      in: header
+      required: true
+      schema:
+        $ref: '#/components/schemas/Revision'
     Occurrence:
       name: occurrence
       in: path
@@ -304,9 +341,18 @@ components:
         status: {type: string, enum: [active, paused]}
         next_run_at: {type: [string, 'null'], format: date-time}
         revision: {$ref: '#/components/schemas/Revision'}
-    Receipt:
+    DeletionReceipt:
       type: object
       additionalProperties: false
+      required: [status, schedule_id, applied_revision, deleted_at]
+      properties:
+        status: {const: applied}
+        schedule_id: {$ref: '#/components/schemas/UUID'}
+        applied_revision: {$ref: '#/components/schemas/Revision'}
+        deleted_at: {type: string, format: date-time}
+    Receipt:
+      type: object
+      unevaluatedProperties: false
       required: [status, schedule_id, applied_revision]
       oneOf:
         - properties:
