@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/orpheus-agents/orpheus-space/internal/httpserver"
 	"github.com/orpheus-agents/orpheus-space/internal/migrate"
 	"github.com/orpheus-agents/orpheus-space/internal/store"
+	"github.com/orpheus-agents/orpheus-space/internal/store/db"
 	"github.com/orpheus-agents/orpheus-space/internal/worker"
 )
 
@@ -189,12 +191,14 @@ func serve(ctx context.Context, cfg config.Config) error {
 	}
 	go func() { failures <- servers[0].Serve(apiListener) }()
 	go func() { failures <- servers[1].Serve(systemListener) }()
+	stopCleanup := startBrowserAuthCleanup(ctx, pool, "serve", privateExecutionEnabled())
 	slog.Info("Space API started", "address", cfg.APIAddress, "auth_mode", cfg.Auth.Mode)
 	var cause error
 	select {
 	case <-ctx.Done():
 	case cause = <-failures:
 	}
+	stopCleanup()
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, server := range servers {
@@ -308,6 +312,8 @@ func runWorker(ctx context.Context, cfg config.Config) (result error) {
 		return fail("leadership", "cannot acquire worker lock", err)
 	}
 	defer lease.Close()
+	stopCleanup := startBrowserAuthCleanup(workerCtx, pool, "worker", privateExecution)
+	defer stopCleanup()
 	active.Store(lease)
 	defer active.Store(nil)
 	err = w.Run(workerCtx, lease)
@@ -318,6 +324,25 @@ func runWorker(ctx context.Context, cfg config.Config) (result error) {
 		return fail("scheduler", "worker execution failed", err)
 	}
 	return nil
+}
+
+// Only the public API keeps the legacy database role during private execution.
+// In ordinary mode the worker starts cleanup only after acquiring leadership.
+func startBrowserAuthCleanup(ctx context.Context, pool db.DBTX, command string, privateExecution bool) func() {
+	owner := "worker"
+	if privateExecution {
+		owner = "serve"
+	}
+	if command != owner {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { store.CleanupBrowserAuth(ctx, db.New(pool)) })
+	return func() {
+		cancel()
+		wg.Wait()
+	}
 }
 
 // This is an operator attestation, not a way to discover or change the Core

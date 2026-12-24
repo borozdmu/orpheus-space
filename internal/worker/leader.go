@@ -6,9 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/orpheus-agents/orpheus-space/internal/store"
-	"github.com/orpheus-agents/orpheus-space/internal/store/db"
-
 	"github.com/jackc/pgx/v5"
 )
 
@@ -80,9 +77,6 @@ func (w *Worker) Run(ctx context.Context, lease *Lease) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	w.Check = lease.Check
-	cleanupDone := make(chan struct{})
-	go func() { defer close(cleanupDone); store.CleanupBrowserAuth(ctx, db.New(w.Store.Pool)) }()
-	defer func() { cancel(nil); <-cleanupDone }()
 	poll := w.Poll
 	if poll <= 0 {
 		poll = time.Second

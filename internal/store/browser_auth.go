@@ -10,7 +10,7 @@ import (
 	"github.com/orpheus-agents/orpheus-space/internal/store/db"
 )
 
-// CleanupBrowserAuth runs under worker ownership, regardless of browser auth mode.
+// CleanupBrowserAuth removes expired records regardless of browser auth mode.
 // Each batch has a bounded size and a separate query timeout.
 func CleanupBrowserAuth(ctx context.Context, queries *db.Queries) {
 	for {

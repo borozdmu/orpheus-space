@@ -338,9 +338,15 @@ clearing the cookie. Invalid/expired cookies produce 401 on protected routes;
 the public session endpoint clears them and reports an unauthenticated state.
 
 Only hashes of opaque session/nonce tokens are stored. Pending login consumption
-and session creation are atomic; expiry cleanup runs under worker ownership every
-10 minutes in bounded batches. Owner checks run inside write transactions;
-transferring a schedule revokes the previous owner's write access.
+and session creation are atomic. Every 10 minutes the active worker removes expired
+login requests and browser sessions in bounded batches. With
+`ORPHEUS_PRIVATE_EXECUTION_VERIFIED=true` on both commands, the API takes over
+cleanup through its public `DATABASE_URL` (`space_legacy`). The private worker
+needs no browser table access. On rollback, disable the flag on both commands
+and restore the worker's legacy connection to resume worker cleanup.
+
+Space checks ownership inside write transactions. Transferring a schedule
+revokes the previous owner's write access.
 Login/callback/metadata return 404 outside SAML.
 
 The TOML configuration follows core's agent/sandbox/limits structure; see
